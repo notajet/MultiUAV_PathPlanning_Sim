@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # Records drone pose topics to CSV files in the latest run folder.
+# Waits for pose topics to become available before starting each logger.
 
 if [ ! -f runs/latest_run.txt ]; then
     echo "No latest run found. Create one first:"
@@ -16,14 +17,20 @@ mkdir -p "${RUN_DIR}/logs"
 
 echo "Recording pose data to ${RUN_DIR}/pose_csv"
 
-ros2 topic echo /drone0/self_localization/pose --csv > "${RUN_DIR}/pose_csv/drone0_pose.csv" &
-echo $! > "${RUN_DIR}/logs/drone0_pose_logger.pid"
+for DRONE in drone0 drone1 drone2; do
+    TOPIC="/${DRONE}/self_localization/pose"
 
-ros2 topic echo /drone1/self_localization/pose --csv > "${RUN_DIR}/pose_csv/drone1_pose.csv" &
-echo $! > "${RUN_DIR}/logs/drone1_pose_logger.pid"
+    echo "Waiting for ${TOPIC}..."
 
-ros2 topic echo /drone2/self_localization/pose --csv > "${RUN_DIR}/pose_csv/drone2_pose.csv" &
-echo $! > "${RUN_DIR}/logs/drone2_pose_logger.pid"
+    until ros2 topic info "${TOPIC}" >/dev/null 2>&1; do
+        sleep 1
+    done
+
+    echo "Starting logger for ${TOPIC}"
+
+    ros2 topic echo "${TOPIC}" --csv > "${RUN_DIR}/pose_csv/${DRONE}_pose.csv" &
+    echo $! > "${RUN_DIR}/logs/${DRONE}_pose_logger.pid"
+done
 
 echo "Pose logging started."
 echo "Run this after the mission finishes:"
