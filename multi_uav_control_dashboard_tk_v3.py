@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """
+Taj Foley
 Multi-UAV Simulation Control Dashboard - Tkinter version V3
 EGH490 Multi-UAV Path Planning
 
@@ -13,6 +14,7 @@ Run:
 from __future__ import annotations
 
 import os
+import queue
 import signal
 import subprocess
 import threading
@@ -126,10 +128,15 @@ class Dashboard(tk.Tk):
         self.payload_mass_var = tk.DoubleVar(value=1.5)
         self.waypoint_noise_var = tk.DoubleVar(value=0.0)
 
-        self.process_manager = ProcessManager(self.append_log)
+        # Worker threads must never call Tkinter directly. Process output is
+        # queued here and consumed by the Tk main thread.
+        self.log_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._closing = False
+        self.process_manager = ProcessManager(self.enqueue_log)
 
         self.command_widgets: Dict[str, tk.Text] = {}
         self._build_ui()
+        self.after(50, self.process_log_queue)
         self.after(1000, self.update_status)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -339,19 +346,41 @@ class Dashboard(tk.Tk):
         command = self.render_command(name)
         self.process_manager.start(name, command, cwd=str(Path(self.project_dir_var.get()).expanduser()))
 
-    def append_log(self, source, message):
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        line = f"[{timestamp}] [{source}] {message}\n"
+    def enqueue_log(self, source: str, message: str) -> None:
+        """Thread-safe entry point used by subprocess reader threads."""
+        self.log_queue.put((source, message))
 
-        def insert():
+    def process_log_queue(self) -> None:
+        """Drain queued log messages on the Tkinter main thread only."""
+        if self._closing:
+            return
+
+        lines = []
+        try:
+            while len(lines) < 250:
+                source, message = self.log_queue.get_nowait()
+                timestamp = datetime.now().strftime("%H:%M:%S")
+                lines.append(f"[{timestamp}] [{source}] {message}\n")
+        except queue.Empty:
+            pass
+
+        if lines and self.log_text.winfo_exists():
             self.log_text.configure(state="normal")
-            self.log_text.insert("end", line)
+            self.log_text.insert("end", "".join(lines))
+
+            max_lines = 5000
+            current_lines = int(self.log_text.index("end-1c").split(".")[0])
+            if current_lines > max_lines:
+                self.log_text.delete("1.0", f"{current_lines - max_lines}.0")
+
             self.log_text.see("end")
             self.log_text.configure(state="disabled")
 
-        self.after(0, insert)
+        self.after(50, self.process_log_queue)
 
     def update_status(self):
+        if self._closing:
+            return
         running = [name for name in self.command_widgets if self.process_manager.is_running(name)]
         self.status_var.set(" | ".join(f"{name}: running" for name in running) if running else "Ready")
         self.after(1000, self.update_status)
@@ -378,6 +407,7 @@ class Dashboard(tk.Tk):
         self.clipboard_append(self.log_text.get("1.0", "end"))
 
     def on_close(self):
+        self._closing = True
         running = [name for name in self.command_widgets if self.process_manager.is_running(name)]
         if running:
             self.process_manager.stop_all()
