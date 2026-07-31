@@ -265,13 +265,20 @@ class Dashboard(tk.Tk):
     def default_commands(self):
         return {
             "Clean": "\n".join([
-                "pkill -f gzserver || true",
-                "pkill -f gzclient || true",
-                "pkill -f ign || true",
-                "pkill -f px4 || true",
-                "pkill -f rviz || true",
-                "pkill -f 'ros2 launch' || true",
-                "echo 'Old Gazebo/ROS/PX4/RViz processes cleaned.'",
+                "pkill -INT -f 'ign gazebo' || true",
+                "pkill -INT -f gzserver || true",
+                "pkill -INT -f gzclient || true",
+                "pkill -INT -f px4 || true",
+                "pkill -INT -f rviz2 || true",
+                "pkill -INT -f parameter_bridge || true",
+                "pkill -INT -f ros_gz_bridge || true",
+                "sleep 3",
+                "pkill -TERM -f 'ign gazebo' || true",
+                "pkill -TERM -f px4 || true",
+                "pkill -TERM -f rviz2 || true",
+                "rm -f /dev/shm/fastrtps_* 2>/dev/null || true",
+                "rm -f /dev/shm/sem.fastrtps_* 2>/dev/null || true",
+                "echo 'Old Gazebo, ROS, PX4, RViz and Fast DDS resources cleaned.'",
             ]),
             "Gazebo": "\n".join([
                 "cd {PROJECT_DIR}",
