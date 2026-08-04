@@ -26,15 +26,23 @@ from typing import Dict, Optional
 
 APP_TITLE = "Multi-UAV Simulation Control Dashboard V3"
 
+# Both the first two class are pretty much just pure thread management, purely to avoid blocking the Tkinter main thread. 
+# The Dashboard class is where the UI and logic are implemented.
 
 @dataclass
 class ManagedProcess:
+    """
+    Represents a managed subprocess with its name, command, and process handle.
+    """
     name: str
     command: str
     process: subprocess.Popen
 
 
 class ProcessManager:
+    """
+    Manages a collection of subprocesses, providing methods to start, stop, and check their status.
+    """
     def __init__(self, log_callback):
         self.processes: Dict[str, ManagedProcess] = {}
         self.log = log_callback
@@ -73,6 +81,10 @@ class ProcessManager:
         threading.Thread(target=self._stream_output, args=(name, process), daemon=True).start()
 
     def _stream_output(self, name: str, process: subprocess.Popen) -> None:
+        """
+        Stream the output of the subprocess to the log callback.
+        This runs in a separate thread to avoid blocking the main thread.
+        """
         try:
             assert process.stdout is not None
             for line in process.stdout:
@@ -86,6 +98,10 @@ class ProcessManager:
         self.log(name, f"Process exited with code {code}")
 
     def stop(self, name: str) -> None:
+        """
+        Stop the subprocess with the given name, if it is running.
+        It first sends SIGINT, then SIGTERM, and finally SIGKILL if the process does not terminate.
+        """
         managed = self.processes.get(name)
         if not managed or managed.process.poll() is not None:
             self.log(name, f"Not running: {name}")
@@ -113,7 +129,14 @@ class ProcessManager:
 
 
 class Dashboard(tk.Tk):
+    """
+    Main application class for the Multi-UAV Simulation Control Dashboard.
+    It sets up the user interface, manages subprocesses, and handles user interactions.
+    """
     def __init__(self):
+        """
+        Initialize the main dashboard window, set up variables, and build the user interface.
+        """
         super().__init__()
         self.title(APP_TITLE)
         self.geometry("1320x860")
@@ -143,6 +166,9 @@ class Dashboard(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build_ui(self):
+        """
+        Build the main user interface with tabs for Control, Commands, and Logs.
+        """
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True)
 
@@ -158,6 +184,9 @@ class Dashboard(tk.Tk):
         ttk.Button(bottom, text="Stop All", command=self.process_manager.stop_all).pack(side="right", padx=4)
 
     def _build_control_tab(self, parent):
+        """
+        Build the Control tab with project setup, simulation parameters, and workflow buttons.
+        """
         frame = ttk.Frame(parent, padding=10)
 
         setup = ttk.LabelFrame(frame, text="Project / Run Setup", padding=10)
@@ -413,6 +442,10 @@ class Dashboard(tk.Tk):
         self.after(50, self.process_log_queue)
 
     def update_status(self):
+        """
+        Update the status bar with the current running processes.
+        This method is called periodically to reflect the current state of the subprocesses.
+        """
         if self._closing:
             return
         running = [name for name in self.command_widgets if self.process_manager.is_running(name)]
@@ -420,11 +453,19 @@ class Dashboard(tk.Tk):
         self.after(1000, self.update_status)
 
     def browse_project_dir(self):
+        """
+        Open a directory selection dialog to choose the project directory.
+        The selected directory is stored in the project_dir_var.
+        """
         selected = filedialog.askdirectory(initialdir=self.project_dir_var.get())
         if selected:
             self.project_dir_var.set(selected)
 
     def browse_mission_file(self):
+        """
+        Open a file selection dialog to choose the mission .pkl file.
+        The selected file path is stored in the mission_file_var.
+        """
         selected = filedialog.askopenfilename(
             initialdir=self.project_dir_var.get(),
             filetypes=[("Mission files", "*.pkl"), ("All files", "*.*")],
@@ -433,14 +474,24 @@ class Dashboard(tk.Tk):
             self.mission_file_var.set(selected)
 
     def new_run_id(self):
+        """
+        Generate a new run ID based on the current timestamp and the run label.
+        The new run ID is stored in the run_id_var.
+        """
         label = self.run_label_var.get().strip() or "baseline"
         self.run_id_var.set(f"{label}_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
 
     def copy_log(self):
+        """
+        Copy the contents of the log text widget to the clipboard.
+        """
         self.clipboard_clear()
         self.clipboard_append(self.log_text.get("1.0", "end"))
 
     def on_close(self):
+        """
+        Handle the window close event. Stop all running subprocesses and destroy/decimate the main window.
+        """
         self._closing = True
         running = [name for name in self.command_widgets if self.process_manager.is_running(name)]
         if running:
