@@ -4,8 +4,6 @@ Taj Foley
 Multi-UAV Simulation Control Dashboard - Tkinter version V3
 EGH490 Multi-UAV Path Planning
 
-No pip required. Uses Python standard library Tkinter only.
-
 Run:
     cd ~/Documents/GitHub/MultiUAV_PathPlanning_Sim
     python3 multi_uav_control_dashboard_tk_v3.py
@@ -46,6 +44,10 @@ class ProcessManager:
         return bool(managed and managed.process.poll() is None)
 
     def start(self, name: str, command: str, cwd: Optional[str] = None) -> None:
+        """
+        Start a subprocess with the given command and working directory.
+        If a process with the same name is already running, it will not start a new one.
+        """
         if self.is_running(name):
             self.log(name, f"Already running: {name}")
             return
@@ -215,6 +217,10 @@ class Dashboard(tk.Tk):
         return frame
 
     def _build_commands_tab(self, parent):
+        """
+        Build the Commands tab with a scrollable list of editable command text boxes.
+        Each command corresponds to a workflow step and can be edited by the user.
+        """
         outer = ttk.Frame(parent, padding=10)
         ttk.Label(
             outer,
@@ -242,6 +248,9 @@ class Dashboard(tk.Tk):
         return outer
 
     def _build_logs_tab(self, parent):
+        """
+        Build the Logs tab with a scrollable text area for displaying logs.
+        """
         frame = ttk.Frame(parent, padding=10)
 
         top = ttk.Frame(frame)
@@ -254,15 +263,24 @@ class Dashboard(tk.Tk):
         return frame
 
     def _entry_row(self, parent, label, var, browse_cmd, row):
+        """
+        Create a labeled entry row with a browse button.
+        """
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=4)
         ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky="ew", padx=4)
         ttk.Button(parent, text="Browse", command=browse_cmd).grid(row=row, column=2, padx=4)
 
     def _spin_row(self, parent, label, var, low, high, row, col, increment=1):
+        """
+        Create a labeled spinbox row for numeric input.
+        """
         ttk.Label(parent, text=label).grid(row=row, column=col, sticky="w", pady=4, padx=4)
         ttk.Spinbox(parent, textvariable=var, from_=low, to=high, increment=increment, width=12).grid(row=row, column=col + 1, sticky="w", pady=4, padx=4)
 
     def default_commands(self):
+        """
+        Returns a dictionary of default commands for each workflow step.
+        These commands are preloaded into the Commands tab and can be edited by the user."""
         return {
             "Clean": "\n".join([
                 "pkill -INT -f 'ign gazebo' || true",
@@ -332,6 +350,9 @@ class Dashboard(tk.Tk):
         }
 
     def context(self):
+        """
+        Returns a dictionary of context variables for command formatting.
+        """
         project_dir = Path(self.project_dir_var.get()).expanduser()
         project_gazebo_dir = project_dir / "aerostack_examples/02_examples_gazebo_project/project_gazebo"
         world_swarm_file = project_gazebo_dir / "config/world_swarm.yaml"
@@ -346,10 +367,16 @@ class Dashboard(tk.Tk):
         }
 
     def render_command(self, name):
+        """
+        Render the command for the given workflow step by formatting it with the current context.
+        """
         command = self.command_widgets[name].get("1.0", "end").strip()
         return command.format(**self.context())
 
     def start_command(self, name):
+        """
+        Start the command for the given workflow step in a subprocess.
+        """
         command = self.render_command(name)
         self.process_manager.start(name, command, cwd=str(Path(self.project_dir_var.get()).expanduser()))
 
