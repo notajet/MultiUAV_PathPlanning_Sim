@@ -2,6 +2,7 @@
 
 # Records drone pose topics to CSV files in the latest run folder.
 # Waits for pose topics to become available before starting each logger.
+# Should be run before the mission starts, and stopped after the mission finishes.
 
 if [ ! -f runs/latest_run.txt ]; then
     echo "No latest run found. Create one first:"
