@@ -22,6 +22,7 @@ from pathlib import Path
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import PoseStamped
 
 
@@ -72,7 +73,7 @@ class SeparationMonitor(Node):
                 "event"
             ])
 
-        # Subscribe to every UAV
+        # Keep subscription references alive for every UAV.
         self._pose_subscriptions = []
 
         for namespace in namespaces:
@@ -83,7 +84,7 @@ class SeparationMonitor(Node):
                 PoseStamped,
                 topic,
                 lambda msg, ns=namespace: self.pose_callback(ns, msg),
-                10
+                qos_profile_sensor_data
             )
 
             self._pose_subscriptions.append(subscription)
@@ -110,6 +111,9 @@ class SeparationMonitor(Node):
         )
 
     def pose_callback(self, namespace, msg):
+        """
+        Store the latest position received for each UAV.
+        """
 
         self.positions[namespace] = (
             msg.pose.position.x,
@@ -118,16 +122,24 @@ class SeparationMonitor(Node):
         )
 
     def calculate_separation(self):
+        """
+        Calculate pairwise 3D separation between all UAVs.
+        """
 
-        # Wait until every UAV has supplied a position
+        # Wait until at least two UAVs have supplied a position.
         if len(self.positions) < 2:
             return
 
-        timestamp = datetime.now().isoformat(timespec="milliseconds")
+        timestamp = datetime.now().isoformat(
+            timespec="milliseconds"
+        )
 
         for uav1, uav2 in combinations(self.namespaces, 2):
 
-            if uav1 not in self.positions or uav2 not in self.positions:
+            if uav1 not in self.positions:
+                continue
+
+            if uav2 not in self.positions:
                 continue
 
             p1 = self.positions[uav1]
@@ -158,7 +170,10 @@ class SeparationMonitor(Node):
 
             pair = (uav1, uav2)
 
-            previous_state = self.previous_states.get(pair, "SAFE")
+            previous_state = self.previous_states.get(
+                pair,
+                "SAFE"
+            )
 
             if status != previous_state:
 
@@ -174,21 +189,24 @@ class SeparationMonitor(Node):
 
                     self.get_logger().warning(
                         f"SEPARATION WARNING: "
-                        f"{uav1} <-> {uav2} = {distance:.2f} m"
+                        f"{uav1} <-> {uav2} = "
+                        f"{distance:.2f} m"
                     )
 
                 elif status == "CRITICAL":
 
                     self.get_logger().error(
                         f"CRITICAL SEPARATION BREACH: "
-                        f"{uav1} <-> {uav2} = {distance:.2f} m"
+                        f"{uav1} <-> {uav2} = "
+                        f"{distance:.2f} m"
                     )
 
                 elif status == "SAFE":
 
                     self.get_logger().info(
                         f"Separation restored: "
-                        f"{uav1} <-> {uav2} = {distance:.2f} m"
+                        f"{uav1} <-> {uav2} = "
+                        f"{distance:.2f} m"
                     )
 
             self.previous_states[pair] = status
@@ -201,8 +219,15 @@ class SeparationMonitor(Node):
         distance,
         status
     ):
+        """
+        Append continuous separation data to separation.csv.
+        """
 
-        with open(self.separation_file, "a", newline="") as f:
+        with open(
+            self.separation_file,
+            "a",
+            newline=""
+        ) as f:
 
             writer = csv.writer(f)
 
@@ -222,8 +247,15 @@ class SeparationMonitor(Node):
         distance,
         event
     ):
+        """
+        Append separation state changes to separation_breaches.csv.
+        """
 
-        with open(self.breach_file, "a", newline="") as f:
+        with open(
+            self.breach_file,
+            "a",
+            newline=""
+        ) as f:
 
             writer = csv.writer(f)
 
@@ -245,7 +277,12 @@ def main():
     parser.add_argument(
         "--namespaces",
         nargs="+",
-        default=["drone0", "drone1", "drone2"]
+        default=[
+            "drone0",
+            "drone1",
+            "drone2"
+        ],
+        help="UAV namespaces to monitor"
     )
 
     parser.add_argument(
@@ -264,14 +301,15 @@ def main():
 
     parser.add_argument(
         "--output_dir",
-        default="runs/separation"
+        default="runs/separation",
+        help="Directory for output CSV files"
     )
 
     parser.add_argument(
         "--rate",
         type=float,
         default=10.0,
-        help="Analysis rate in Hz"
+        help="Separation analysis rate in Hz"
     )
 
     args = parser.parse_args()
@@ -287,13 +325,19 @@ def main():
     )
 
     try:
+
         rclpy.spin(node)
 
     except KeyboardInterrupt:
+
         pass
 
-    node.destroy_node()
-    rclpy.shutdown()
+    finally:
+
+        node.destroy_node()
+
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
