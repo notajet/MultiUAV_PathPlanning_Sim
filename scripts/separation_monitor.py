@@ -73,7 +73,7 @@ class SeparationMonitor(Node):
             ])
 
         # Subscribe to every UAV
-        self.subscriptions = []
+        self._pose_subscriptions = []
 
         for namespace in namespaces:
 
@@ -86,7 +86,7 @@ class SeparationMonitor(Node):
                 10
             )
 
-            self.subscriptions.append(subscription)
+            self._pose_subscriptions.append(subscription)
 
             self.get_logger().info(
                 f"Monitoring {namespace}: {topic}"
