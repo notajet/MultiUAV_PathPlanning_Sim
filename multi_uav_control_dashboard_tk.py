@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Taj Foley
-Multi-UAV Simulation Control Dashboard - Tkinter version V3
+Multi-UAV Simulation Control Dashboard - Tkinter version V4
 EGH490 Multi-UAV Path Planning
 
 Run:
