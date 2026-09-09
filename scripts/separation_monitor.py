@@ -195,7 +195,7 @@ class SeparationMonitor(Node):
 
                 elif status == "CRITICAL":
 
-                    self.get_logger().error(
+                    self.get_logger().warning(
                         f"CRITICAL SEPARATION BREACH: "
                         f"{uav1} <-> {uav2} = "
                         f"{distance:.2f} m"

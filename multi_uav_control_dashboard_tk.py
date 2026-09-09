@@ -2,7 +2,7 @@
 
 """
 Taj Foley
-Multi-UAV Simulation Control Dashboard - Tkinter version V5
+Multi-UAV Simulation Control Dashboard - Tkinter version V6
 EGH490 Multi-UAV Path Planning
 
 Run:
@@ -887,19 +887,25 @@ class Dashboard(tk.Tk):
         return {
 
             "Clean": "\n".join([
-                "pkill -INT -f separation_monitor.py || true",
-                "pkill -INT -f 'ign gazebo' || true",
-                "pkill -INT -f gzserver || true",
-                "pkill -INT -f gzclient || true",
-                "pkill -INT -f px4 || true",
-                "pkill -INT -f rviz2 || true",
-                "pkill -INT -f parameter_bridge || true",
-                "pkill -INT -f ros_gz_bridge || true",
+                # The bracketed patterns match the target process names but
+                # cannot match this managed shell's own command line.
+                "pkill -INT -f '[s]eparation_monitor.py' || true",
+                "pkill -INT -f '[i]gn gazebo' || true",
+                "pkill -INT -f '[g]zserver' || true",
+                "pkill -INT -f '[g]zclient' || true",
+                "pkill -INT -f '[p]x4' || true",
+                "pkill -INT -f '[r]viz2' || true",
+                "pkill -INT -f '[p]arameter_bridge' || true",
+                "pkill -INT -f '[r]os_gz_bridge' || true",
                 "sleep 3",
-                "pkill -TERM -f separation_monitor.py || true",
-                "pkill -TERM -f 'ign gazebo' || true",
-                "pkill -TERM -f px4 || true",
-                "pkill -TERM -f rviz2 || true",
+                "pkill -TERM -f '[s]eparation_monitor.py' || true",
+                "pkill -TERM -f '[i]gn gazebo' || true",
+                "pkill -TERM -f '[g]zserver' || true",
+                "pkill -TERM -f '[g]zclient' || true",
+                "pkill -TERM -f '[p]x4' || true",
+                "pkill -TERM -f '[r]viz2' || true",
+                "pkill -TERM -f '[p]arameter_bridge' || true",
+                "pkill -TERM -f '[r]os_gz_bridge' || true",
                 "rm -f /dev/shm/fastrtps_* 2>/dev/null || true",
                 "rm -f /dev/shm/sem.fastrtps_* 2>/dev/null || true",
                 (
@@ -936,7 +942,12 @@ class Dashboard(tk.Tk):
                     "local_setup.bash"
                 ),
                 "cd {PROJECT_GAZEBO_DIR}",
-                "./launch_as2.bash -m",
+                # Aerostack's launcher checks for a terminal. The dashboard
+                # captures output through a pipe, so provide a pseudo-terminal.
+                (
+                    "script -q -e -f -c "
+                    "\"./launch_as2.bash -m\" /dev/null"
+                ),
             ]),
 
             "GroundStation": "\n".join([
@@ -948,7 +959,12 @@ class Dashboard(tk.Tk):
                     "local_setup.bash"
                 ),
                 "cd {PROJECT_GAZEBO_DIR}",
-                "./launch_ground_station.bash -m -t -v",
+                # Ground-station launcher also requires a terminal.
+                (
+                    "script -q -e -f -c "
+                    "\"./launch_ground_station.bash -m -t -v\" "
+                    "/dev/null"
+                ),
             ]),
 
             "Planner": "\n".join([
@@ -1109,7 +1125,18 @@ class Dashboard(tk.Tk):
 
             "Analysis": "\n".join([
                 "cd {PROJECT_DIR}",
-                "python3 scripts/analyse_run.py",
+                # Support both repository layouts used by this project.
+                "if [ -f scripts/analyse_run.py ]; then",
+                "  python3 scripts/analyse_run.py",
+                "elif [ -f analyse_run.py ]; then",
+                "  python3 analyse_run.py",
+                "else",
+                (
+                    "  echo 'Analysis script not found in the project "
+                    "root or scripts directory.'"
+                ),
+                "  exit 1",
+                "fi",
             ]),
         }
 
@@ -1445,3 +1472,4 @@ if __name__ == "__main__":
 
     app = Dashboard()
     app.mainloop()
+
