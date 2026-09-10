@@ -2,12 +2,38 @@
 
 """
 Taj Foley
-Multi-UAV Simulation Control Dashboard - Tkinter version V6
+Multi-UAV Simulation Control Dashboard - Tkinter version V7
 EGH490 Multi-UAV Path Planning
 
 Run:
     cd ~/Documents/GitHub/MultiUAV_PathPlanning_Sim
-    python3 multi_uav_control_dashboard_tk.py
+    source /opt/ros/humble/setup.bash
+    source /opt/ros/humble/share/aerostack2/local_setup.bash
+    python3 multi_uav_control_dashboard_tk_v7.py
+
+V7 GCS:
+    Connect ROS after starting the simulator/stack. Topic settings can be
+    changed to match `ros2 topic list -t`; reconnect after editing.
+    Pose: geometry_msgs/PoseStamped; speed: geometry_msgs/TwistStamped;
+    battery: sensor_msgs/BatteryState; GPS: sensor_msgs/NavSatFix.
+    Missing data displays as unavailable; samples expire after two seconds
+    without reception. No ROS installation is needed to open the GUI.
+    The attitude display uses ROS quaternion orientation (yaw about +Z).
+    Map +X points right; +Y points up. Frame Z is not necessarily AGL altitude.
+
+    Optional background images require Pillow: sudo apt install python3-pil.imagetk
+    Load an axis-aligned image and enter its local-coordinate edge bounds
+    and ROS frame. This is manual calibration, not geographic georeferencing.
+
+    Load routes accepts JSON, for example:
+    {"frame_id":"earth","routes":{"drone0":[[0,0,2],[10,5,2]],
+                                 "drone1":[[0,10,3],[10,15,3]]}}
+    Export planner routes in this schema. The existing mission .pkl continues
+    to drive mission execution; it is not automatically decoded for display.
+
+    RTK fix type is not inferred from NavSatFix. No QGC window is embedded.
+    Separation is a monitoring display, not an avoidance controller.
+    Original simulation commands and process controls are retained.
 """
 
 from __future__ import annotations
@@ -84,7 +110,7 @@ class ProcessManager:
                 stdin=subprocess.DEVNULL,
                 text=True,
                 bufsize=1,
-                preexec_fn=os.setsid,
+                start_new_session=True,
             )
 
         except Exception as exc:
@@ -760,11 +786,7 @@ class Dashboard(tk.Tk):
         ttk.Button(
             top,
             text="Clear Log",
-            command=lambda:
-                self.log_text.delete(
-                    "1.0",
-                    "end"
-                )
+            command=self.clear_log
         ).pack(
             side="left",
             padx=4
@@ -1430,6 +1452,11 @@ class Dashboard(tk.Tk):
             )
         )
 
+    def clear_log(self):
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+
     def copy_log(self):
         """
         Copy the contents of the log text widget
@@ -1468,8 +1495,468 @@ class Dashboard(tk.Tk):
         self.destroy()
 
 
-if __name__ == "__main__":
 
-    app = Dashboard()
+# V7 additions: all Tk drawing stays on the main thread. ROS is optional.
+import json
+import math
+import time
+from collections import deque
+from itertools import combinations
+from tkinter import messagebox, simpledialog
+
+
+class RosTelemetry:
+    """Discover configured ROS topics, retain only the latest sample per field."""
+    def __init__(self, namespaces, templates, log):
+        self.namespaces, self.templates, self.log = namespaces, templates, log
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def emit(self, namespace, field, value):
+        with self.lock:
+            self.pending[(namespace, field)] = (time.monotonic(), value)
+
+    def drain(self):
+        with self.lock:
+            result, self.pending = self.pending, {}
+        return result
+
+    def run(self):
+        context = node = None
+        try:
+            import rclpy
+            from rclpy.context import Context
+            from rclpy.qos import qos_profile_sensor_data
+            from rosidl_runtime_py.utilities import get_message
+            context = Context()
+            rclpy.init(context=context)
+            node = rclpy.create_node('tk_gcs_' + str(os.getpid()), context=context)
+            subscriptions, next_discovery = {}, 0.0
+            self.log('Telemetry', 'ROS connected; waiting for configured topics.')
+            while not self.stop_event.is_set():
+                if time.monotonic() >= next_discovery:
+                    graph = dict(node.get_topic_names_and_types())
+                    for ns in self.namespaces:
+                        for field, template in self.templates.items():
+                            topic = template.replace('{ns}', ns)
+                            if (ns, field) in subscriptions or topic not in graph:
+                                continue
+                            types = graph[topic]
+                            if len(types) != 1:
+                                continue
+                            expected = {'pose': 'geometry_msgs/msg/PoseStamped',
+                                        'speed': 'geometry_msgs/msg/TwistStamped',
+                                        'battery': 'sensor_msgs/msg/BatteryState',
+                                        'gps': 'sensor_msgs/msg/NavSatFix'}
+                            if field in expected and types[0] != expected[field]:
+                                continue
+                            try:
+                                cls = get_message(types[0])
+                                subscriptions[(ns, field)] = node.create_subscription(
+                                    cls, topic, lambda msg, n=ns, f=field: self.callback(n, f, msg),
+                                    qos_profile_sensor_data)
+                                self.log('Telemetry', f'{ns}: {field} ← {topic}')
+                            except Exception as exc:
+                                self.log('Telemetry', f'{topic}: {exc}')
+                    next_discovery = time.monotonic() + 3
+                rclpy.spin_once(node, timeout_sec=0.1)
+        except Exception as exc:
+            self.log('Telemetry', f'Unavailable: {exc}. Source ROS Humble before launching.')
+        finally:
+            if node is not None:
+                node.destroy_node()
+            if context is not None and context.ok():
+                context.shutdown()
+
+    def callback(self, ns, field, msg):
+        try:
+            if field == 'pose':
+                p, q = msg.pose.position, msg.pose.orientation
+                values = [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
+                if not all(math.isfinite(v) for v in values):
+                    return
+                norm = math.sqrt(sum(v*v for v in values[3:]))
+                if norm < 1e-9:
+                    return
+                x, y, z, w = [v/norm for v in values[3:]]
+                roll = math.atan2(2*(w*x+y*z), 1-2*(x*x+y*y))
+                pitch = math.asin(max(-1, min(1, 2*(w*y-z*x))))
+                yaw = math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z))
+                value = dict(x=p.x, y=p.y, z=p.z, roll=roll, pitch=pitch,
+                             yaw=yaw, frame=msg.header.frame_id)
+            elif field == 'speed':
+                v = msg.twist.linear
+                value = math.sqrt(v.x*v.x + v.y*v.y + v.z*v.z)
+                if not math.isfinite(value):
+                    return
+            elif field == 'battery':
+                value = {'percent': msg.percentage, 'voltage': msg.voltage}
+            elif field == 'gps':
+                # NavSatFix does not identify RTK float/fixed reliably.
+                value = 'NO FIX' if msg.status.status < 0 else 'FIX (RTK unknown)'
+            else:
+                fields = [f'{key}={getattr(msg, key)}' for key in
+                          ('armed', 'offboard', 'state', 'status', 'mode') if hasattr(msg, key)]
+                value = ' | '.join(fields) or 'Received; unsupported status fields'
+            self.emit(ns, field, value)
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+
+class GroundControlDashboard(Dashboard):
+    COLORS = ['#43d9e6', '#ffb454', '#bb93ff', '#65dc96', '#ff728b']
+
+    def __init__(self):
+        self.telemetry = None
+        self.samples, self.trails, self.routes = {}, {}, {}
+        self.route_frame = ''
+        self.map_bounds = (-50., 50., -50., 50.)
+        self.map_image = self.map_photo = None
+        self.map_frame = ""
+        self.templates = {'pose': '/{ns}/self_localization/pose',
+                          'speed': '/{ns}/self_localization/twist',
+                          'battery': '/{ns}/sensor_measurements/battery',
+                          'gps': '/{ns}/sensor_measurements/gps',
+                          'platform': '/{ns}/platform/info'}
+        super().__init__()
+        self.title('Multi-UAV Ground Control • V7')
+        self.geometry('1440x940')
+        self.minsize(1050, 760)
+        self.after(100, self.refresh_gcs)
+
+    def _build_ui(self):
+        style = ttk.Style(self)
+        style.theme_use('clam')
+        style.configure('.', background='#172332', foreground='#e3edf6', font=('DejaVu Sans', 10))
+        style.configure('TNotebook.Tab', padding=(18, 9))
+        style.configure('TButton', padding=(9, 6))
+        style.map('TButton', background=[('active', '#36516b')])
+        style.configure('TEntry', fieldbackground='#26394d')
+        style.configure('TSpinbox', fieldbackground='#26394d')
+        style.configure('Treeview', background='#101c29', fieldbackground='#101c29', rowheight=28)
+        style.configure('Treeview.Heading', background='#26394d')
+        super()._build_ui()
+        self.notebook = next(w for w in self.winfo_children() if isinstance(w, ttk.Notebook))
+        self.gcs = self.build_gcs(self.notebook)
+        self.notebook.insert(0, self.gcs, text='Mission / GCS')
+        self.notebook.select(self.gcs)
+
+    def build_gcs(self, parent):
+        frame = ttk.Frame(parent, padding=12)
+        header = ttk.Frame(frame)
+        header.pack(fill='x', pady=(0, 10))
+        ttk.Label(header, text='MULTI-UAV  /  MISSION CONTROL', font=('DejaVu Sans', 17, 'bold')).pack(side='left')
+        self.link_label = ttk.Label(header, text='DISCONNECTED', foreground='#ffb454')
+        self.link_label.pack(side='right')
+        toolbar = ttk.Frame(frame)
+        toolbar.pack(fill='x', pady=(0, 10))
+        self.names_var = tk.StringVar(value='drone0,drone1,drone2')
+        ttk.Label(toolbar, text='Namespaces').pack(side='left')
+        ttk.Entry(toolbar, textvariable=self.names_var, width=27).pack(side='left', padx=6)
+        for text, cmd in [('Connect ROS', self.connect_ros), ('Disconnect', self.disconnect_ros),
+                          ('Topic settings', self.edit_topics), ('Load routes', self.load_routes),
+                          ('Map image', self.load_map), ('Map bounds', self.edit_bounds)]:
+            ttk.Button(toolbar, text=text, command=cmd).pack(side='left', padx=3)
+        body = ttk.Panedwindow(frame, orient='horizontal')
+        body.pack(fill='both', expand=True)
+        left = ttk.Frame(body, padding=(0, 0, 10, 0))
+        body.add(left, weight=1)
+        ttk.Label(left, text='SIMULATION WORKFLOW', font=('DejaVu Sans', 11, 'bold')).pack(anchor='w', pady=8)
+        for text, name in [('1  Gazebo', 'Gazebo'), ('2  Aerostack2', 'Aerostack2'),
+                           ('3  RViz / Ground station', 'GroundStation'), ('4  Plan routes', 'Planner'),
+                           ('5  Start logging', 'StartLogging'), ('6  Run mission', 'Mission'),
+                           ('7  Stop logging', 'StopLogging'), ('8  Analyse run', 'Analysis')]:
+            ttk.Button(left, text=text, command=lambda n=name: self.start_command(n)).pack(fill='x', pady=3)
+        ttk.Label(left, text='Setup and editable commands\nremain in the other tabs.', foreground='#9ab0c5').pack(anchor='w', pady=15)
+        ttk.Label(left, text='Stopping a process is not\na vehicle land command.', foreground='#ffb454').pack(anchor='w')
+        center = ttk.Frame(body)
+        body.add(center, weight=5)
+        self.map_title = ttk.Label(center, text='LOCAL POSITION MAP  •  waiting for pose frame')
+        self.map_title.pack(anchor='w', pady=(8, 6))
+        self.canvas = tk.Canvas(center, background='#0b1722', highlightthickness=0, width=600, height=390)
+        self.canvas.pack(fill='both', expand=True)
+        row = ttk.Frame(center)
+        row.pack(fill='x')
+        ttk.Button(row, text='Fit vehicles / routes', command=self.fit_map).pack(side='left', pady=5)
+        ttk.Button(row, text='Clear trails', command=self.trails.clear).pack(side='left', padx=5)
+        ttk.Label(row, text='Solid: flown   •   Dashed: planned').pack(side='right')
+        right = ttk.Frame(body, padding=(12, 0, 0, 0))
+        body.add(right, weight=2)
+        ttk.Label(right, text='SELECTED VEHICLE', font=('DejaVu Sans', 11, 'bold')).pack(anchor='w', pady=8)
+        self.selected = tk.StringVar(value='drone0')
+        self.selector = ttk.Combobox(right, textvariable=self.selected, values=['drone0','drone1','drone2'], state='readonly', width=27)
+        self.selector.pack(fill='x')
+        self.attitude = tk.Canvas(right, width=245, height=170, background='#0b1722', highlightthickness=0)
+        self.attitude.pack(fill='x', pady=10)
+        self.details = ttk.Label(right, text='Waiting for telemetry', justify='left', wraplength=270)
+        self.details.pack(anchor='w')
+        ttk.Label(right, text='Monitor only: no automatic\navoidance or failsafe commands.', foreground='#9ab0c5').pack(anchor='w', pady=15)
+        ttk.Label(frame, text='FLEET TELEMETRY', font=('DejaVu Sans', 11, 'bold')).pack(anchor='w', pady=(12, 4))
+        cols = ('vehicle','link','frame','x','y','z','speed','battery','gps')
+        self.fleet = ttk.Treeview(frame, columns=cols, show='headings', height=3)
+        for col in cols:
+            self.fleet.heading(col, text=col.upper())
+            self.fleet.column(col, width=105, minwidth=55, anchor='center')
+        self.fleet.column('gps', width=170)
+        self.fleet.pack(fill='x')
+        ttk.Label(frame, text='PAIRWISE SEPARATION  •  3D distance, common pose frame required').pack(anchor='w', pady=(10,4))
+        self.separation = ttk.Treeview(frame, columns=('pair','distance','state'), show='headings', height=3)
+        for col in ('pair','distance','state'):
+            self.separation.heading(col, text=col.upper())
+        for tag, color in [('CRITICAL','#ff728b'),('WARNING','#ffb454'),('OK','#65dc96'),('UNKNOWN','#9ab0c5')]:
+            self.separation.tag_configure(tag, foreground=color)
+        self.separation.pack(fill='x')
+        return frame
+
+    def connect_ros(self):
+        if self.telemetry and self.telemetry.thread.is_alive():
+            messagebox.showinfo('Telemetry', 'Disconnect the current connection first.')
+            return
+        names = [s.strip().strip('/') for s in self.names_var.get().split(',') if s.strip().strip('/')]
+        if not names or len(set(names)) != len(names):
+            messagebox.showerror('Namespaces', 'Enter unique namespaces separated by commas.')
+            return
+        self.samples.clear()
+        self.trails.clear()
+        self.selector.configure(values=names)
+        self.selected.set(names[0])
+        self.telemetry = RosTelemetry(names, self.templates.copy(), self.enqueue_log)
+
+    def disconnect_ros(self):
+        if self.telemetry:
+            self.telemetry.stop_event.set()
+        self.samples.clear()
+        self.link_label.configure(text='DISCONNECTED')
+
+    def edit_topics(self):
+        win = tk.Toplevel(self)
+        win.title('ROS topic templates • reconnect to apply')
+        entries = {}
+        for i, (field, value) in enumerate(self.templates.items()):
+            ttk.Label(win, text=field).grid(row=i, column=0, padx=8, pady=7)
+            var = tk.StringVar(value=value)
+            entries[field] = var
+            ttk.Entry(win, textvariable=var, width=58).grid(row=i, column=1, padx=8)
+        def save():
+            self.templates = {key: var.get().strip() for key, var in entries.items()}
+            win.destroy()
+        ttk.Label(win, text='{ns} is replaced by each namespace. Reconnect after saving.').grid(row=5,column=0,columnspan=2,padx=8,pady=8)
+        ttk.Button(win, text='Save', command=save).grid(row=6, column=1, pady=8)
+
+    def load_routes(self):
+        path = filedialog.askopenfilename(filetypes=[('Route JSON', '*.json')])
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text())
+            frame = data['frame_id']
+            if not isinstance(frame, str) or not frame:
+                raise ValueError('A non-empty frame_id is required.')
+            routes = data['routes']
+            if not isinstance(routes, dict):
+                raise ValueError('routes must map namespaces to lists of [x,y,z].')
+            clean = {}
+            for ns, points in routes.items():
+                clean[ns] = []
+                for point in points:
+                    if len(point) != 3 or not all(math.isfinite(float(v)) for v in point):
+                        raise ValueError('Every waypoint must contain finite x, y, z coordinates.')
+                    clean[ns].append(tuple(float(v) for v in point))
+            self.routes, self.route_frame = clean, frame
+            self.fit_map()
+        except Exception as exc:
+            messagebox.showerror('Route JSON', str(exc) + '\nExpected: {"frame_id":"earth","routes":{"drone0":[[0,0,2],[5,5,2]]}}')
+
+    def load_map(self):
+        path = filedialog.askopenfilename(filetypes=[('Map image', '*.png *.jpg *.jpeg')])
+        if not path:
+            return
+        try:
+            from PIL import Image
+            image = Image.open(path)
+            image.load()
+            if self.edit_bounds():
+                frame = simpledialog.askstring('Map frame', 'ROS frame for these image bounds:', initialvalue=self.active_frame() or 'earth')
+                if not frame or not frame.strip():
+                    return
+                self.map_frame = frame.strip()
+                self.map_image = image.convert('RGB')
+                self._image_cache = None
+        except Exception as exc:
+            messagebox.showerror('Map image', f'{exc}\nPillow is required for image backgrounds.')
+
+    def edit_bounds(self):
+        answer = simpledialog.askstring('Map coordinates',
+            'Image edges in the SAME local pose frame: xmin,xmax,ymin,ymax (metres).\nImage top = +Y, right = +X. Use an aligned image.',
+            initialvalue=','.join(str(v) for v in self.map_bounds))
+        if answer is None:
+            return False
+        try:
+            bounds = tuple(float(v) for v in answer.split(','))
+            if len(bounds) != 4 or not all(math.isfinite(v) for v in bounds) or bounds[1] <= bounds[0] or bounds[3] <= bounds[2]:
+                raise ValueError('Use four finite values with maximum greater than minimum.')
+            self.map_bounds = bounds
+            self._image_cache = None
+            return True
+        except ValueError as exc:
+            messagebox.showerror('Map bounds', str(exc))
+            return False
+
+    def sample(self, ns, field):
+        item = self.samples.get((ns, field))
+        return item[1] if item and time.monotonic() - item[0] <= 2.0 else None
+
+    def active_frame(self):
+        p = self.sample(self.selected.get(), 'pose')
+        return p['frame'] if p else self.route_frame
+
+    def fit_map(self):
+        if self.map_image is not None:
+            messagebox.showinfo('Map bounds', 'Image bounds remain fixed. Use Map bounds to recalibrate.')
+            return
+        frame = self.active_frame()
+        points = [p for route in self.routes.values() for p in route] if self.route_frame == frame else []
+        for (ns, field), (_, p) in self.samples.items():
+            if field == 'pose' and p['frame'] == frame:
+                points.append((p['x'], p['y']))
+        if points:
+            xs, ys = zip(*[(p[0],p[1]) for p in points])
+            margin = max(5, (max(xs)-min(xs))*0.1, (max(ys)-min(ys))*0.1)
+            self.map_bounds = (min(xs)-margin,max(xs)+margin,min(ys)-margin,max(ys)+margin)
+
+    def refresh_gcs(self):
+        if self._closing:
+            return
+        if self.telemetry and not self.telemetry.stop_event.is_set():
+            for key, item in self.telemetry.drain().items():
+                self.samples[key] = item
+                ns, field = key
+                if field == 'pose':
+                    p = item[1]
+                    trail = self.trails.setdefault(ns, deque(maxlen=1500))
+                    if trail and trail[-1][2] != p['frame']:
+                        trail.clear()
+                    trail.append((p['x'],p['y'],p['frame']))
+        names = list(self.selector['values'])
+        fresh = sum(self.sample(ns,'pose') is not None for ns in names)
+        running = self.telemetry and self.telemetry.thread.is_alive() and not self.telemetry.stop_event.is_set()
+        self.link_label.configure(text=f'ROS  •  {fresh}/{len(names)} fresh poses' if running else 'DISCONNECTED',
+                                  foreground='#65dc96' if fresh and running else '#ffb454')
+        self.fleet.delete(*self.fleet.get_children())
+        for ns in names:
+            p, speed, battery, gps = (self.sample(ns,f) for f in ('pose','speed','battery','gps'))
+            battery_text = '—'
+            if battery:
+                pct = battery['percent']
+                if math.isfinite(pct) and 0 <= pct <= 1:
+                    battery_text = f'{pct*100:.0f}%'
+                elif math.isfinite(battery['voltage']):
+                    battery_text = f"{battery['voltage']:.1f} V"
+            self.fleet.insert('', 'end', values=(ns, 'LIVE' if p else 'STALE / NO DATA', p['frame'] if p else '—',
+                *[f'{p[k]:.1f}' if p else '—' for k in ('x','y','z')], f'{speed:.1f} m/s' if speed is not None else '—', battery_text, gps or '—'))
+        self.separation.delete(*self.separation.get_children())
+        try:
+            warning, critical = self.separation_warning_var.get(), self.separation_critical_var.get()
+            valid = math.isfinite(warning) and math.isfinite(critical) and 0 <= critical <= warning
+        except (tk.TclError, ValueError):
+            valid = False
+        for a,b in combinations(names,2):
+            pa,pb = self.sample(a,'pose'),self.sample(b,'pose')
+            state, distance = 'UNKNOWN', 'No fresh common-frame poses'
+            if not valid:
+                distance = 'Invalid separation thresholds'
+            elif pa and pb and pa['frame'] and pa['frame']==pb['frame']:
+                d = math.sqrt(sum((pa[k]-pb[k])**2 for k in ('x','y','z')))
+                distance = f'{d:.2f} m'
+                state = 'CRITICAL' if d <= critical else 'WARNING' if d <= warning else 'OK'
+            self.separation.insert('', 'end', values=(f'{a} ↔ {b}', distance, state), tags=(state,))
+        self.draw_map(names)
+        self.draw_attitude()
+        self.after(150, self.refresh_gcs)
+
+    def draw_map(self, names):
+        c = self.canvas
+        c.delete('all')
+        width, height = max(c.winfo_width(), 1), max(c.winfo_height(), 1)
+        xmin,xmax,ymin,ymax = self.map_bounds
+        scale = min(width/(xmax-xmin),height/(ymax-ymin))
+        ox,oy = (width-(xmax-xmin)*scale)/2,(height-(ymax-ymin)*scale)/2
+        def xy(x,y):
+            return ox+(x-xmin)*scale,oy+(ymax-y)*scale
+        frame = self.active_frame()
+        if self.map_image is not None and self.map_frame == frame:
+            from PIL import ImageTk
+            size = (max(1,round((xmax-xmin)*scale)),max(1,round((ymax-ymin)*scale)))
+            if getattr(self,'_image_cache',None) != size:
+                self.map_photo = ImageTk.PhotoImage(self.map_image.resize(size))
+                self._image_cache = size
+            c.create_image(ox,oy,anchor='nw',image=self.map_photo)
+        else:
+            for i in range(11):
+                x = xmin+(xmax-xmin)*i/10
+                y = ymin+(ymax-ymin)*i/10
+                c.create_line(*xy(x,ymin),*xy(x,ymax),fill='#1d3243')
+                c.create_line(*xy(xmin,y),*xy(xmax,y),fill='#1d3243')
+            c.create_text(12,height-16,anchor='w',text=f'X {xmin:.0f}…{xmax:.0f} m   |   Y {ymin:.0f}…{ymax:.0f} m',fill='#92afc3')
+        frame = self.active_frame()
+        self.map_title.configure(text=f'LOCAL POSITION MAP  •  frame: {frame or "unknown"}  •  +Y ↑ / +X →')
+        for i,ns in enumerate(dict.fromkeys(names+list(self.routes))):
+            color = self.COLORS[i%len(self.COLORS)]
+            if frame and frame == self.route_frame:
+                route = self.routes.get(ns,[])
+                if len(route)>1:
+                    c.create_line(*[v for p in route for v in xy(p[0],p[1])],fill=color,dash=(5,5),width=2)
+            trail = self.trails.get(ns,[])
+            points = [xy(p[0],p[1]) for p in trail if p[2] == frame and frame]
+            if len(points)>1:
+                c.create_line(*[v for p in points for v in p],fill=color,width=2)
+            p = self.sample(ns,'pose')
+            if not p or not frame or p['frame'] != frame:
+                continue
+            x,y=xy(p['x'],p['y'])
+            theta=p['yaw']
+            verts=[]
+            for angle,radius in [(theta,14),(theta+2.5,10),(theta-2.5,10)]:
+                verts.extend((x+radius*math.cos(angle),y-radius*math.sin(angle)))
+            c.create_polygon(*verts,fill=color,outline='#ffffff')
+            c.create_text(x+16,y-15,anchor='w',text=f"{ns}  {p['z']:.1f} m",fill=color,font=('DejaVu Sans',10,'bold'))
+        if not frame:
+            c.create_text(width/2,height/2,text='WAITING FOR TELEMETRY\nConnect ROS to show vehicle positions',fill='#9ab0c5',justify='center')
+
+    def draw_attitude(self):
+        c=self.attitude
+        c.delete('all')
+        w,h=max(1,c.winfo_width()),max(1,c.winfo_height())
+        ns=self.selected.get()
+        p=self.sample(ns,'pose')
+        if not p:
+            c.create_text(w/2,h/2,text='NO FRESH ATTITUDE',fill='#9ab0c5')
+            self.details.configure(text=f'{ns}\nWaiting for fresh pose data.\nRTK status: unavailable')
+            return
+        # Roll rotates the horizon; pitch moves it vertically.
+        c.create_rectangle(0,0,w,h,fill='#285877',outline='')
+        roll,pitch=p['roll'],p['pitch']
+        def transform(x,y):
+            return w/2+x*math.cos(roll)+y*math.sin(roll), h/2+pitch*90-x*math.sin(roll)+y*math.cos(roll)
+        r=max(w,h)*4
+        c.create_polygon(*[v for pt in [(-r,0),(r,0),(r,r),(-r,r)] for v in transform(*pt)],fill='#776248',outline='')
+        c.create_line(*transform(-r,0),*transform(r,0),fill='white',width=2)
+        c.create_line(w/2-35,h/2,w/2-8,h/2,w/2,h/2+6,w/2+8,h/2,w/2+35,h/2,fill='#ffdd6c',width=3)
+        c.create_text(w/2,16,text=f"Yaw {math.degrees(p['yaw']):.0f}°",fill='white')
+        c.create_text(w/2,h-14,text=f"Roll {math.degrees(roll):.0f}°   Pitch {math.degrees(pitch):.0f}°",fill='white')
+        platform=self.sample(ns,'platform') or 'Unavailable'
+        self.details.configure(text=f"{ns}\nHeight (frame Z): {p['z']:.2f} m\nFrame: {p['frame'] or 'unknown'}\nPlatform: {platform}\nRTK status: unavailable")
+
+    def on_close(self):
+        if self.telemetry:
+            self.telemetry.stop_event.set()
+        super().on_close()
+
+
+if __name__ == '__main__':
+    app = GroundControlDashboard()
     app.mainloop()
 
