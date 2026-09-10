@@ -1500,6 +1500,7 @@ class Dashboard(tk.Tk):
 import json
 import math
 import time
+import traceback
 from collections import deque
 from itertools import combinations
 from tkinter import messagebox, simpledialog
@@ -1525,15 +1526,20 @@ class RosTelemetry:
         return result
 
     def run(self):
-        context = node = None
+        context = node = executor = None
         try:
             import rclpy
             from rclpy.context import Context
+            from rclpy.executors import SingleThreadedExecutor
             from rclpy.qos import qos_profile_sensor_data
             from rosidl_runtime_py.utilities import get_message
             context = Context()
             rclpy.init(context=context)
             node = rclpy.create_node('tk_gcs_' + str(os.getpid()), context=context)
+            # Match the executor to this worker's initialized ROS context.
+            # rclpy.spin_once(node) otherwise uses the default/global executor.
+            executor = SingleThreadedExecutor(context=context)
+            executor.add_node(node)
             subscriptions, next_discovery = {}, 0.0
             self.log('Telemetry', 'ROS connected; waiting for configured topics.')
             while not self.stop_event.is_set():
@@ -1562,14 +1568,23 @@ class RosTelemetry:
                             except Exception as exc:
                                 self.log('Telemetry', f'{topic}: {exc}')
                     next_discovery = time.monotonic() + 3
-                rclpy.spin_once(node, timeout_sec=0.1)
-        except Exception as exc:
-            self.log('Telemetry', f'Unavailable: {exc}. Source ROS Humble before launching.')
+                executor.spin_once(timeout_sec=0.1)
+        except ImportError as exc:
+            self.log('Telemetry', f'ROS import failed: {exc}. Source ROS Humble before launching.')
+            self.log('Telemetry', traceback.format_exc())
+        except Exception:
+            self.log('Telemetry', 'ROS worker failed:\n' + traceback.format_exc())
         finally:
-            if node is not None:
-                node.destroy_node()
-            if context is not None and context.ok():
-                context.shutdown()
+            # Stop the executor before destroying its node and context.
+            for label, cleanup in (
+                ('executor', lambda: executor.shutdown() if executor is not None else None),
+                ('node', lambda: node.destroy_node() if node is not None else None),
+                ('context', lambda: context.shutdown() if context is not None and context.ok() else None),
+            ):
+                try:
+                    cleanup()
+                except Exception:
+                    self.log('Telemetry', f'ROS {label} cleanup failed:\n' + traceback.format_exc())
 
     def callback(self, ns, field, msg):
         try:
