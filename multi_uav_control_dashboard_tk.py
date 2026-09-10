@@ -1623,6 +1623,7 @@ class GroundControlDashboard(Dashboard):
                           'platform': '/{ns}/platform/info'}
         super().__init__()
         self.title('Multi-UAV Ground Control • V7')
+        self.configure(background='#dedede')
         self.geometry('1440x940')
         self.minsize(1050, 760)
         self.after(100, self.refresh_gcs)
@@ -1630,14 +1631,17 @@ class GroundControlDashboard(Dashboard):
     def _build_ui(self):
         style = ttk.Style(self)
         style.theme_use('clam')
-        style.configure('.', background='#172332', foreground='#e3edf6', font=('DejaVu Sans', 10))
-        style.configure('TNotebook.Tab', padding=(18, 9))
-        style.configure('TButton', padding=(9, 6))
-        style.map('TButton', background=[('active', '#36516b')])
-        style.configure('TEntry', fieldbackground='#26394d')
-        style.configure('TSpinbox', fieldbackground='#26394d')
-        style.configure('Treeview', background='#101c29', fieldbackground='#101c29', rowheight=28)
-        style.configure('Treeview.Heading', background='#26394d')
+        style.configure('.', background='#dedede', foreground='#111111', font=('DejaVu Sans', 10))
+        style.configure('TNotebook.Tab', padding=(18, 9), background='#cccccc', foreground='#111111')
+        style.map('TNotebook.Tab', background=[('selected', '#eeeeee')], foreground=[('selected', '#111111')])
+        style.configure('TCombobox', fieldbackground='#eeeeee', foreground='#111111')
+        style.map('TCombobox', fieldbackground=[('readonly', '#eeeeee')], foreground=[('readonly', '#111111')])
+        style.configure('TButton', padding=(9, 6), background='#dedede', foreground='#111111')
+        style.map('TButton', background=[('active', '#c4c4c4')])
+        style.configure('TEntry', fieldbackground='#eeeeee')
+        style.configure('TSpinbox', fieldbackground='#eeeeee')
+        style.configure('Treeview', background='#f2f2f2', fieldbackground='#f2f2f2', rowheight=28)
+        style.configure('Treeview.Heading', background='#eeeeee')
         super()._build_ui()
         self.notebook = next(w for w in self.winfo_children() if isinstance(w, ttk.Notebook))
         self.gcs = self.build_gcs(self.notebook)
@@ -1649,7 +1653,7 @@ class GroundControlDashboard(Dashboard):
         header = ttk.Frame(frame)
         header.pack(fill='x', pady=(0, 10))
         ttk.Label(header, text='MULTI-UAV  /  MISSION CONTROL', font=('DejaVu Sans', 17, 'bold')).pack(side='left')
-        self.link_label = ttk.Label(header, text='DISCONNECTED', foreground='#ffb454')
+        self.link_label = ttk.Label(header, text='DISCONNECTED', foreground='#111111')
         self.link_label.pack(side='right')
         toolbar = ttk.Frame(frame)
         toolbar.pack(fill='x', pady=(0, 10))
@@ -1670,13 +1674,13 @@ class GroundControlDashboard(Dashboard):
                            ('5  Start logging', 'StartLogging'), ('6  Run mission', 'Mission'),
                            ('7  Stop logging', 'StopLogging'), ('8  Analyse run', 'Analysis')]:
             ttk.Button(left, text=text, command=lambda n=name: self.start_command(n)).pack(fill='x', pady=3)
-        ttk.Label(left, text='Setup and editable commands\nremain in the other tabs.', foreground='#9ab0c5').pack(anchor='w', pady=15)
-        ttk.Label(left, text='Stopping a process is not\na vehicle land command.', foreground='#ffb454').pack(anchor='w')
+        ttk.Label(left, text='Setup and editable commands\nremain in the other tabs.', foreground='#222222').pack(anchor='w', pady=15)
+        ttk.Label(left, text='Stopping a process is not\na vehicle land command.', foreground='#111111').pack(anchor='w')
         center = ttk.Frame(body)
         body.add(center, weight=5)
         self.map_title = ttk.Label(center, text='LOCAL POSITION MAP  •  waiting for pose frame')
         self.map_title.pack(anchor='w', pady=(8, 6))
-        self.canvas = tk.Canvas(center, background='#0b1722', highlightthickness=0, width=600, height=390)
+        self.canvas = tk.Canvas(center, background='#e5e5e5', highlightthickness=0, width=600, height=390)
         self.canvas.pack(fill='both', expand=True)
         row = ttk.Frame(center)
         row.pack(fill='x')
@@ -1689,11 +1693,11 @@ class GroundControlDashboard(Dashboard):
         self.selected = tk.StringVar(value='drone0')
         self.selector = ttk.Combobox(right, textvariable=self.selected, values=['drone0','drone1','drone2'], state='readonly', width=27)
         self.selector.pack(fill='x')
-        self.attitude = tk.Canvas(right, width=245, height=170, background='#0b1722', highlightthickness=0)
+        self.attitude = tk.Canvas(right, width=245, height=170, background='#e5e5e5', highlightthickness=0)
         self.attitude.pack(fill='x', pady=10)
         self.details = ttk.Label(right, text='Waiting for telemetry', justify='left', wraplength=270)
         self.details.pack(anchor='w')
-        ttk.Label(right, text='Monitor only: no automatic\navoidance or failsafe commands.', foreground='#9ab0c5').pack(anchor='w', pady=15)
+        ttk.Label(right, text='Monitor only: no automatic\navoidance or failsafe commands.', foreground='#222222').pack(anchor='w', pady=15)
         ttk.Label(frame, text='FLEET TELEMETRY', font=('DejaVu Sans', 11, 'bold')).pack(anchor='w', pady=(12, 4))
         cols = ('vehicle','link','frame','x','y','z','speed','battery','gps')
         self.fleet = ttk.Treeview(frame, columns=cols, show='headings', height=3)
@@ -1706,8 +1710,8 @@ class GroundControlDashboard(Dashboard):
         self.separation = ttk.Treeview(frame, columns=('pair','distance','state'), show='headings', height=3)
         for col in ('pair','distance','state'):
             self.separation.heading(col, text=col.upper())
-        for tag, color in [('CRITICAL','#ff728b'),('WARNING','#ffb454'),('OK','#65dc96'),('UNKNOWN','#9ab0c5')]:
-            self.separation.tag_configure(tag, foreground=color)
+        for tag, color in [('CRITICAL','#ff728b'),('WARNING','#ffb454'),('OK','#65dc96'),('UNKNOWN','#222222')]:
+            self.separation.tag_configure(tag, foreground='#111111')
         self.separation.pack(fill='x')
         return frame
 
@@ -1844,7 +1848,7 @@ class GroundControlDashboard(Dashboard):
         fresh = sum(self.sample(ns,'pose') is not None for ns in names)
         running = self.telemetry and self.telemetry.thread.is_alive() and not self.telemetry.stop_event.is_set()
         self.link_label.configure(text=f'ROS  •  {fresh}/{len(names)} fresh poses' if running else 'DISCONNECTED',
-                                  foreground='#65dc96' if fresh and running else '#ffb454')
+                                  foreground='#111111')
         self.fleet.delete(*self.fleet.get_children())
         for ns in names:
             p, speed, battery, gps = (self.sample(ns,f) for f in ('pose','speed','battery','gps'))
@@ -1898,9 +1902,9 @@ class GroundControlDashboard(Dashboard):
             for i in range(11):
                 x = xmin+(xmax-xmin)*i/10
                 y = ymin+(ymax-ymin)*i/10
-                c.create_line(*xy(x,ymin),*xy(x,ymax),fill='#1d3243')
-                c.create_line(*xy(xmin,y),*xy(xmax,y),fill='#1d3243')
-            c.create_text(12,height-16,anchor='w',text=f'X {xmin:.0f}…{xmax:.0f} m   |   Y {ymin:.0f}…{ymax:.0f} m',fill='#92afc3')
+                c.create_line(*xy(x,ymin),*xy(x,ymax),fill='#c3c3c3')
+                c.create_line(*xy(xmin,y),*xy(xmax,y),fill='#c3c3c3')
+            c.create_text(12,height-16,anchor='w',text=f'X {xmin:.0f}…{xmax:.0f} m   |   Y {ymin:.0f}…{ymax:.0f} m',fill='#222222')
         frame = self.active_frame()
         self.map_title.configure(text=f'LOCAL POSITION MAP  •  frame: {frame or "unknown"}  •  +Y ↑ / +X →')
         for i,ns in enumerate(dict.fromkeys(names+list(self.routes))):
@@ -1922,9 +1926,9 @@ class GroundControlDashboard(Dashboard):
             for angle,radius in [(theta,14),(theta+2.5,10),(theta-2.5,10)]:
                 verts.extend((x+radius*math.cos(angle),y-radius*math.sin(angle)))
             c.create_polygon(*verts,fill=color,outline='#ffffff')
-            c.create_text(x+16,y-15,anchor='w',text=f"{ns}  {p['z']:.1f} m",fill=color,font=('DejaVu Sans',10,'bold'))
+            c.create_text(x+16,y-15,anchor='w',text=f"{ns}  {p['z']:.1f} m",fill='#111111',font=('DejaVu Sans',10,'bold'))
         if not frame:
-            c.create_text(width/2,height/2,text='WAITING FOR TELEMETRY\nConnect ROS to show vehicle positions',fill='#9ab0c5',justify='center')
+            c.create_text(width/2,height/2,text='WAITING FOR TELEMETRY\nConnect ROS to show vehicle positions',fill='#222222',justify='center')
 
     def draw_attitude(self):
         c=self.attitude
@@ -1933,7 +1937,7 @@ class GroundControlDashboard(Dashboard):
         ns=self.selected.get()
         p=self.sample(ns,'pose')
         if not p:
-            c.create_text(w/2,h/2,text='NO FRESH ATTITUDE',fill='#9ab0c5')
+            c.create_text(w/2,h/2,text='NO FRESH ATTITUDE',fill='#222222')
             self.details.configure(text=f'{ns}\nWaiting for fresh pose data.\nRTK status: unavailable')
             return
         # Roll rotates the horizon; pitch moves it vertically.
@@ -1945,8 +1949,8 @@ class GroundControlDashboard(Dashboard):
         c.create_polygon(*[v for pt in [(-r,0),(r,0),(r,r),(-r,r)] for v in transform(*pt)],fill='#776248',outline='')
         c.create_line(*transform(-r,0),*transform(r,0),fill='white',width=2)
         c.create_line(w/2-35,h/2,w/2-8,h/2,w/2,h/2+6,w/2+8,h/2,w/2+35,h/2,fill='#ffdd6c',width=3)
-        c.create_text(w/2,16,text=f"Yaw {math.degrees(p['yaw']):.0f}°",fill='white')
-        c.create_text(w/2,h-14,text=f"Roll {math.degrees(roll):.0f}°   Pitch {math.degrees(pitch):.0f}°",fill='white')
+        c.create_text(w/2,16,text=f"Yaw {math.degrees(p['yaw']):.0f}°",fill='#111111')
+        c.create_text(w/2,h-14,text=f"Roll {math.degrees(roll):.0f}°   Pitch {math.degrees(pitch):.0f}°",fill='#111111')
         platform=self.sample(ns,'platform') or 'Unavailable'
         self.details.configure(text=f"{ns}\nHeight (frame Z): {p['z']:.2f} m\nFrame: {p['frame'] or 'unknown'}\nPlatform: {platform}\nRTK status: unavailable")
 
