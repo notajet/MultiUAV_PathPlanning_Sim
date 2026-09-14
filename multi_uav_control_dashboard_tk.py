@@ -2,7 +2,7 @@
 
 """
 Taj Foley
-Multi-UAV Simulation Control Dashboard - Tkinter version V8
+Multi-UAV Simulation Control Dashboard - Tkinter version V8.1
 EGH490 Multi-UAV Path Planning
 
 Run:
@@ -35,6 +35,9 @@ V8 GCS:
     RTK fix type is not inferred from NavSatFix. No QGC window is embedded.
     Separation is a monitoring display, not an avoidance controller.
     Original simulation commands and process controls are retained.
+    V8.1 adds expandable Workflow, Vehicle details, Fleet telemetry and
+    Separation sections, initially collapsed to give the map more room.
+    Mission summary, connection controls and events remain visible.
     V8 adds adjustable map/table panes, workflow status, linked selection,
     pan/zoom/follow, a mission summary, and an event strip.
     Readiness: Gazebo uses changing /clock samples; stack uses fresh poses.
@@ -1830,7 +1833,7 @@ class GroundControlDashboard(Dashboard):
         self._map_transform = None
         self._closing_worker = None
         super().__init__()
-        self.title('Multi-UAV Ground Control • V8')
+        self.title('Multi-UAV Ground Control • V8.1')
         self.geometry(f'{min(1440, self.winfo_screenwidth()-60)}x{min(920, self.winfo_screenheight()-100)}')
         self.minsize(980, 650)
         self.run_id_var.set('No run created')
@@ -1919,7 +1922,7 @@ class GroundControlDashboard(Dashboard):
 
     def build_gcs(self, parent):
         frame = ttk.Frame(parent, padding=10)
-        frame.columnconfigure(0, weight=1); frame.rowconfigure(3, weight=1)
+        frame.columnconfigure(0, weight=1); frame.rowconfigure(4, weight=1)
         header = ttk.Frame(frame); header.grid(row=0, column=0, sticky='ew')
         ttk.Label(header, text='MULTI-UAV / MISSION CONTROL', font=('DejaVu Sans', 14, 'bold')).pack(side='left')
         self.link_label = ttk.Label(header, text='Disconnected'); self.link_label.pack(side='right')
@@ -1936,8 +1939,25 @@ class GroundControlDashboard(Dashboard):
             box = ttk.LabelFrame(summary, text=title, padding=(7, 5)); box.grid(row=0, column=i, sticky='nsew', padx=2)
             var = tk.StringVar(value='—'); self.summary_vars[title] = var
             ttk.Label(box, textvariable=var, wraplength=160).pack(anchor='w')
+        # Disclosure buttons stay visible even when the corresponding panels close.
+        # Hidden panels retain widgets and continue receiving telemetry updates.
+        disclosures = ttk.Frame(frame)
+        disclosures.grid(row=3, column=0, sticky='ew', pady=(0, 7))
+        self._section_open = {key: False for key in ('workflow', 'vehicle', 'fleet', 'separation')}
+        self._section_titles = {'workflow': 'Workflow', 'vehicle': 'Vehicle details',
+                                'fleet': 'Fleet telemetry', 'separation': 'Separation'}
+        self._section_buttons = {}
+        for column, (key, title) in enumerate(self._section_titles.items()):
+            disclosures.columnconfigure(column, weight=1)
+            button = ttk.Button(disclosures, text='▸ ' + title,
+                                command=lambda section=key: self.toggle_section(section))
+            button.grid(row=0, column=column, sticky='ew', padx=2)
+            self._section_buttons[key] = button
+        self._expand_button = ttk.Button(disclosures, text='Expand all', command=self.toggle_all_sections)
+        self._expand_button.grid(row=0, column=4, padx=(8, 0))
+        self._lower_panel_height = 190
         self.vertical = tk.PanedWindow(frame, orient='vertical', bg='#dedede', sashwidth=7, showhandle=True, bd=0)
-        self.vertical.grid(row=3, column=0, sticky='nsew')
+        self.vertical.grid(row=4, column=0, sticky='nsew')
         top = ttk.Frame(self.vertical); top.columnconfigure(1, weight=1); top.rowconfigure(0, weight=1)
         self.vertical.add(top, minsize=180, stretch='always')
         left_outer, left = self._scroll_area(top); left_outer.grid(row=0, column=0, sticky='ns', padx=(0,8)); left_outer.configure(width=208)
@@ -1978,12 +1998,52 @@ class GroundControlDashboard(Dashboard):
         for tag,colour in [('CRITICAL','#f0cdcd'),('WARNING','#f2e3c6'),('OK','#edf2ec'),('UNKNOWN','#eeeeee')]:
             self.separation.tag_configure(tag,background=colour,foreground='#111111')
         for i,ns in enumerate(self.namespaces):self.fleet.insert('', 'end', iid=ns, values=(ns,'No data','—','—','—','—'))
-        strip=ttk.Frame(frame);strip.grid(row=4,column=0,sticky='ew',pady=(7,0));strip.columnconfigure(0,weight=1)
+        strip=ttk.Frame(frame);strip.grid(row=5,column=0,sticky='ew',pady=(7,0));strip.columnconfigure(0,weight=1)
         self.event_var=tk.StringVar(value='Ready. Start the simulator and stack, then connect ROS.')
         self.event_label=ttk.Label(strip,textvariable=self.event_var,wraplength=750);self.event_label.grid(row=0,column=0,sticky='w')
         ttk.Button(strip,text='Events',command=self.show_events).grid(row=0,column=1,padx=4)
         ttk.Button(strip,text='Full log',command=lambda:self.notebook.select(self.logs_tab)).grid(row=0,column=2)
+        self._section_frames = {'workflow': left_outer, 'vehicle': right_outer,
+                                'fleet': fleet_box, 'separation': sep_box}
+        self._lower_panel = bottom
+        self._apply_section_layout()
         return frame
+
+    def toggle_section(self, section):
+        self._section_open[section] = not self._section_open[section]
+        self._apply_section_layout()
+
+    def toggle_all_sections(self):
+        expand = not all(self._section_open.values())
+        for section in self._section_open:
+            self._section_open[section] = expand
+        self._apply_section_layout()
+
+    def _apply_section_layout(self):
+        # Keep the lower splitter only while at least one table is expanded.
+        # Preserve its user-adjusted height when collapsing both tables.
+        attached = str(self._lower_panel) in tuple(map(str, self.vertical.panes()))
+        lower_visible = self._section_open['fleet'] or self._section_open['separation']
+        if attached and not lower_visible:
+            height = self._lower_panel.winfo_height()
+            if height > 1:
+                self._lower_panel_height = max(155, height)
+            self.vertical.forget(self._lower_panel)
+        for section, panel in self._section_frames.items():
+            if self._section_open[section]:
+                panel.grid()
+            else:
+                panel.grid_remove()
+            arrow = '▾ ' if self._section_open[section] else '▸ '
+            self._section_buttons[section].configure(text=arrow + self._section_titles[section])
+        self._lower_panel.columnconfigure(0, weight=3 if self._section_open['fleet'] else 0)
+        self._lower_panel.columnconfigure(1, weight=2 if self._section_open['separation'] else 0)
+        if lower_visible and not attached:
+            available = self.vertical.winfo_height()
+            # Leave space for the map when expanding on a small screen.
+            height = min(self._lower_panel_height, max(155, available - 195))
+            self.vertical.add(self._lower_panel, minsize=155, height=height, stretch='never')
+        self._expand_button.configure(text='Collapse all' if all(self._section_open.values()) else 'Expand all')
 
     def make_table(self,parent,columns):
         parent.rowconfigure(0,weight=1);parent.columnconfigure(0,weight=1)
