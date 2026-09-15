@@ -1,60 +1,15 @@
 #!/usr/bin/env python3
+"""Taj Foley — EGH490 Multi-UAV Ground Control Dashboard, consolidated V8.1.
 
-"""
-Taj Foley
-Multi-UAV Simulation Control Dashboard - Tkinter version V8.1
-EGH490 Multi-UAV Path Planning
+Run from the project directory after sourcing ROS Humble and Aerostack2:
+    python3 -X faulthandler multi_uav_control_dashboard_tk.py
 
-Run:
-    cd ~/Documents/GitHub/MultiUAV_PathPlanning_Sim
-    source /opt/ros/humble/setup.bash
-    source /opt/ros/humble/share/aerostack2/local_setup.bash
-    python3 multi_uav_control_dashboard_tk.py
-
-V8 GCS:
-    Connect ROS after starting the simulator/stack. Topic settings can be
-    changed to match `ros2 topic list -t`; reconnect after editing.
-    Pose: geometry_msgs/PoseStamped; speed: geometry_msgs/TwistStamped;
-    battery: sensor_msgs/BatteryState; GPS: sensor_msgs/NavSatFix.
-    Missing data displays as unavailable; samples expire after two seconds
-    without reception. Last-known map positions remain marked with their age. No ROS installation is needed to open the GUI.
-    The attitude display uses ROS quaternion orientation (yaw about +Z).
-    Map +X points right; +Y points up. Frame Z is not necessarily AGL altitude.
-
-    Optional background images require Pillow: sudo apt install python3-pil.imagetk
-    Load an axis-aligned image and enter its local-coordinate edge bounds
-    and ROS frame. This is manual calibration, not geographic georeferencing.
-
-    Load routes accepts JSON, for example:
-    {"frame_id":"earth","routes":{"drone0":[[0,0,2],[10,5,2]],
-                                 "drone1":[[0,10,3],[10,15,3]]}}
-    Load mission routes can read plain-data/NumPy pickles containing explicit
-    coordinate routes under routes/paths. Other schemas need a planner adapter.
-    External JSON previews are labelled separately from mission-linked routes.
-
-    RTK fix type is not inferred from NavSatFix. No QGC window is embedded.
-    Separation is a monitoring display, not an avoidance controller.
-    Original simulation commands and process controls are retained.
-    V8.1 adds expandable Workflow, Vehicle details, Fleet telemetry and
-    Separation sections, initially collapsed to give the map more room.
-    Mission summary, connection controls and events remain visible.
-    V8 adds adjustable map/table panes, workflow status, linked selection,
-    pan/zoom/follow, a mission summary, and an event strip.
-    Readiness: Gazebo uses changing /clock samples; stack uses fresh poses.
-    An executor exiting with code 0 is not a verified flight-completion signal.
-    Logging "Recording" requires CSV changes and a live separation-monitor PID;
-    this is a liveness indication, not validation of the recorded file contents.
-    Setup's namespaces drive telemetry and separation-monitor arguments.
-    Gazebo vehicle creation and pose logger namespace support remain owned by
-    world_swarm.yaml and your existing project scripts; they must match Setup.
-    Unwired wind/payload/noise controls are removed, not silently applied.
-    Export requirements.txt runs pip freeze in this interpreter on your machine.
-    Install ROS, Tkinter and other system packages separately via apt/rosdep.
-    Route JSON is a preview only; the existing mission executor still takes .pkl.
+The expandable UI, command templates, map and telemetry behaviour are retained.
+ROS runs in a separate process; callbacks never access Tk widgets.
+Mission pickle preview accepts explicit coordinate routes, not arbitrary schemas.
 """
 
 from __future__ import annotations
-
 import os
 import queue
 import signal
@@ -66,14 +21,128 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, ttk
 from typing import Dict, Optional
+import json
+import math
+import time
+import traceback
+from collections import deque
+from itertools import combinations
+from tkinter import messagebox, simpledialog
+import re
+import shlex
+import sys
+import pickle
+import hashlib
 
-
-APP_TITLE = "Multi-UAV Ground Control V8"
-
-# Both the first two classes are pretty much just pure thread management,
-# purely to avoid blocking the Tkinter main thread.
-# The Dashboard class is where the UI and logic are implemented.
-
+DEFAULT_COMMANDS = {'Clean': "pkill -INT -f '[s]eparation_monitor.py' || true\n"
+          "pkill -INT -f '[i]gn gazebo' || true\n"
+          "pkill -INT -f '[g]zserver' || true\n"
+          "pkill -INT -f '[g]zclient' || true\n"
+          "pkill -INT -f '[p]x4' || true\n"
+          "pkill -INT -f '[r]viz2' || true\n"
+          "pkill -INT -f '[p]arameter_bridge' || true\n"
+          "pkill -INT -f '[r]os_gz_bridge' || true\n"
+          'sleep 3\n'
+          "pkill -TERM -f '[s]eparation_monitor.py' || true\n"
+          "pkill -TERM -f '[i]gn gazebo' || true\n"
+          "pkill -TERM -f '[g]zserver' || true\n"
+          "pkill -TERM -f '[g]zclient' || true\n"
+          "pkill -TERM -f '[p]x4' || true\n"
+          "pkill -TERM -f '[r]viz2' || true\n"
+          "pkill -TERM -f '[p]arameter_bridge' || true\n"
+          "pkill -TERM -f '[r]os_gz_bridge' || true\n"
+          "echo 'Old Gazebo, ROS, PX4, RViz, separation monitor processes signalled. Restart the "
+          "VM if stale DDS resources persist.'",
+ 'Gazebo': 'cd {PROJECT_DIR}\n'
+           'export LIBGL_ALWAYS_SOFTWARE=1\n'
+           'source /opt/ros/humble/setup.bash\n'
+           'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
+           'ros2 launch as2_gazebo_assets launch_simulation.py \\\n'
+           '  simulation_config_file:={WORLD_SWARM_FILE}',
+ 'Aerostack2': 'source /opt/ros/humble/setup.bash\n'
+               'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
+               'cd {PROJECT_GAZEBO_DIR}\n'
+               'script -q -e -f -c "./launch_as2.bash -m" /dev/null',
+ 'GroundStation': 'export LIBGL_ALWAYS_SOFTWARE=1\n'
+                  'source /opt/ros/humble/setup.bash\n'
+                  'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
+                  'cd {PROJECT_GAZEBO_DIR}\n'
+                  'script -q -e -f -c "./launch_ground_station.bash -m -t -v" /dev/null',
+ 'Planner': 'source /opt/ros/humble/setup.bash\ncd {PROJECT_DIR}\npython3 "DECK_GA & QuickNav.py"',
+ 'StartLogging': 'set -e\n'
+                 'source /opt/ros/humble/setup.bash\n'
+                 'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
+                 'cd {PROJECT_DIR}\n'
+                 '\n'
+                 '# Create the run folder\n'
+                 './scripts/create_run_folder.sh {RUN_LABEL}\n'
+                 '\n'
+                 '# Start existing UAV pose logging\n'
+                 './scripts/start_pose_logging.sh\n'
+                 '\n'
+                 '# Get the run folder created above\n'
+                 'RUN_ID=$(cat runs/latest_run.txt)\n'
+                 '\n'
+                 '# Build UAV namespaces dynamically\n'
+                 'NAMESPACES="{NAMESPACES}"\n'
+                 '\n'
+                 'echo "Starting separation monitor for:$NAMESPACES"\n'
+                 'echo "Warning distance: {SEPARATION_WARNING} m"\n'
+                 'echo "Critical distance: {SEPARATION_CRITICAL} m"\n'
+                 'echo "Separation output: runs/$RUN_ID"\n'
+                 '\n'
+                 '# Start separation monitor in background\n'
+                 'python3 scripts/separation_monitor.py \\\n'
+                 '  --namespaces $NAMESPACES \\\n'
+                 '  --warning {SEPARATION_WARNING} \\\n'
+                 '  --critical {SEPARATION_CRITICAL} \\\n'
+                 '  --output_dir "runs/$RUN_ID" \\\n'
+                 '  > "runs/$RUN_ID/separation_monitor.log" 2>&1 &\n'
+                 '\n'
+                 'SEPARATION_PID=$!\n'
+                 'echo "$SEPARATION_PID" > "runs/$RUN_ID/separation_monitor.pid"\n'
+                 '\n'
+                 'echo "Separation monitor PID: $SEPARATION_PID"\n'
+                 'echo "Pose and separation logging started."',
+ 'Mission': 'source /opt/ros/humble/setup.bash\n'
+            'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
+            'cd {PROJECT_DIR}\n'
+            'python3 deckga_quicknav_ros2/deckga_as2_execute.py \\\n'
+            '  --deckga_pkl {MISSION_FILE} \\\n'
+            '  --first_wp_wait {FIRST_WP_WAIT} \\\n'
+            '  --ensure_reach \\\n'
+            '  --verbose',
+ 'StopLogging': 'set -e\n'
+                'cd {PROJECT_DIR}\n'
+                '\n'
+                'RUN_ID=$(cat runs/latest_run.txt)\n'
+                '\n'
+                '# Stop separation monitor\n'
+                'if [ -f "runs/$RUN_ID/separation_monitor.pid" ]; then\n'
+                '  SEPARATION_PID=$(cat "runs/$RUN_ID/separation_monitor.pid")\n'
+                '\n'
+                '  if kill -0 "$SEPARATION_PID" 2>/dev/null; then\n'
+                '    echo "Stopping separation monitor PID $SEPARATION_PID"\n'
+                '    kill -INT "$SEPARATION_PID"\n'
+                '    sleep 1\n'
+                '  fi\n'
+                '\n'
+                '  rm -f "runs/$RUN_ID/separation_monitor.pid"\n'
+                'fi\n'
+                '\n'
+                '# Stop existing pose logging\n'
+                './scripts/stop_pose_logging.sh\n'
+                '\n'
+                'echo "Pose and separation logging stopped."',
+ 'Analysis': 'cd {PROJECT_DIR}\n'
+             'if [ -f scripts/analyse_run.py ]; then\n'
+             '  python3 scripts/analyse_run.py\n'
+             'elif [ -f analyse_run.py ]; then\n'
+             '  python3 analyse_run.py\n'
+             'else\n'
+             "  echo 'Analysis script not found in the project root or scripts directory.'\n"
+             '  exit 1\n'
+             'fi'}
 
 @dataclass
 class ManagedProcess:
@@ -84,7 +153,6 @@ class ManagedProcess:
     name: str
     command: str
     process: subprocess.Popen
-
 
 class ProcessManager:
     """
@@ -232,1315 +300,14 @@ class ProcessManager:
         for name in list(self.processes.keys()):
             self.stop(name)
 
-
-class Dashboard(tk.Tk):
-    """
-    Main application class for the Multi-UAV Simulation Control Dashboard.
-    It sets up the user interface, manages subprocesses, and handles
-    user interactions.
-    """
-
-    def __init__(self):
-        """
-        Initialize the main dashboard window, set up variables,
-        and build the user interface.
-        """
-
-        super().__init__()
-
-        self.title(APP_TITLE)
-        self.geometry("1320x860")
-
-        default_project = (
-            Path.home()
-            / "Documents/GitHub/MultiUAV_PathPlanning_Sim"
-        )
-
-        self.project_dir_var = tk.StringVar(
-            value=str(default_project)
-        )
-
-        self.mission_file_var = tk.StringVar(
-            value=str(
-                default_project
-                / "deckga_quicknav_output.pkl"
-            )
-        )
-
-        self.run_id_var = tk.StringVar(
-            value=datetime.now().strftime(
-                "baseline_%Y%m%d_%H%M%S"
-            )
-        )
-
-        self.run_label_var = tk.StringVar(
-            value="baseline"
-        )
-
-        self.first_wp_wait_var = tk.DoubleVar(
-            value=4.0
-        )
-
-        self.num_uavs_var = tk.IntVar(
-            value=3
-        )
-
-        self.wind_speed_var = tk.DoubleVar(
-            value=0.0
-        )
-
-        self.payload_mass_var = tk.DoubleVar(
-            value=1.5
-        )
-
-        self.waypoint_noise_var = tk.DoubleVar(
-            value=0.0
-        )
-
-        # Separation monitoring parameters
-        self.separation_warning_var = tk.DoubleVar(
-            value=5.0
-        )
-
-        self.separation_critical_var = tk.DoubleVar(
-            value=3.0
-        )
-
-        # Worker threads must never call Tkinter directly.
-        # Process output is queued here and consumed by the Tk main thread.
-        self.log_queue: queue.Queue[
-            tuple[str, str]
-        ] = queue.Queue()
-
-        self._closing = False
-
-        self.process_manager = ProcessManager(
-            self.enqueue_log
-        )
-
-        self.command_widgets: Dict[
-            str,
-            tk.Text
-        ] = {}
-
-        self._build_ui()
-
-        self.after(
-            50,
-            self.process_log_queue
-        )
-
-        self.after(
-            1000,
-            self.update_status
-        )
-
-        self.protocol(
-            "WM_DELETE_WINDOW",
-            self.on_close
-        )
-
-    def _build_ui(self):
-        """
-        Build the main user interface with tabs for Control,
-        Commands, and Logs.
-        """
-
-        notebook = ttk.Notebook(self)
-        notebook.pack(
-            fill="both",
-            expand=True
-        )
-
-        notebook.add(
-            self._build_control_tab(notebook),
-            text="Control"
-        )
-
-        notebook.add(
-            self._build_commands_tab(notebook),
-            text="Commands"
-        )
-
-        notebook.add(
-            self._build_logs_tab(notebook),
-            text="Logs"
-        )
-
-        bottom = ttk.Frame(self)
-
-        bottom.pack(
-            fill="x",
-            padx=8,
-            pady=6
-        )
-
-        self.status_var = tk.StringVar(
-            value="Ready"
-        )
-
-        ttk.Label(
-            bottom,
-            textvariable=self.status_var
-        ).pack(
-            side="left",
-            fill="x",
-            expand=True
-        )
-
-        ttk.Button(
-            bottom,
-            text="Stop All",
-            command=self.process_manager.stop_all
-        ).pack(
-            side="right",
-            padx=4
-        )
-
-    def _build_control_tab(self, parent):
-        """
-        Build the Control tab with project setup,
-        simulation parameters, and workflow buttons.
-        """
-
-        frame = ttk.Frame(
-            parent,
-            padding=10
-        )
-
-        setup = ttk.LabelFrame(
-            frame,
-            text="Project / Run Setup",
-            padding=10
-        )
-
-        setup.pack(
-            fill="x",
-            pady=6
-        )
-
-        self._entry_row(
-            setup,
-            "Project directory",
-            self.project_dir_var,
-            self.browse_project_dir,
-            0
-        )
-
-        self._entry_row(
-            setup,
-            "Mission .pkl file",
-            self.mission_file_var,
-            self.browse_mission_file,
-            1
-        )
-
-        ttk.Label(
-            setup,
-            text="Run ID"
-        ).grid(
-            row=2,
-            column=0,
-            sticky="w",
-            pady=4
-        )
-
-        ttk.Entry(
-            setup,
-            textvariable=self.run_id_var
-        ).grid(
-            row=2,
-            column=1,
-            sticky="ew",
-            padx=4
-        )
-
-        ttk.Button(
-            setup,
-            text="New Run ID",
-            command=self.new_run_id
-        ).grid(
-            row=2,
-            column=2,
-            padx=4
-        )
-
-        ttk.Label(
-            setup,
-            text="Run label"
-        ).grid(
-            row=3,
-            column=0,
-            sticky="w",
-            pady=4
-        )
-
-        ttk.Entry(
-            setup,
-            textvariable=self.run_label_var
-        ).grid(
-            row=3,
-            column=1,
-            sticky="ew",
-            padx=4
-        )
-
-        setup.columnconfigure(
-            1,
-            weight=1
-        )
-
-        constraints = ttk.LabelFrame(
-            frame,
-            text="Simulation Parameters / Constraint Inputs",
-            padding=10
-        )
-
-        constraints.pack(
-            fill="x",
-            pady=6
-        )
-
-        self._spin_row(
-            constraints,
-            "No. UAVs",
-            self.num_uavs_var,
-            1,
-            20,
-            0,
-            0
-        )
-
-        self._spin_row(
-            constraints,
-            "Wind speed (m/s)",
-            self.wind_speed_var,
-            0,
-            50,
-            0,
-            2,
-            increment=0.1
-        )
-
-        self._spin_row(
-            constraints,
-            "Payload mass (kg)",
-            self.payload_mass_var,
-            0,
-            20,
-            1,
-            0,
-            increment=0.1
-        )
-
-        self._spin_row(
-            constraints,
-            "Waypoint noise (m)",
-            self.waypoint_noise_var,
-            0,
-            100,
-            1,
-            2,
-            increment=0.1
-        )
-
-        self._spin_row(
-            constraints,
-            "First waypoint wait (s)",
-            self.first_wp_wait_var,
-            0,
-            60,
-            2,
-            0,
-            increment=0.5
-        )
-
-        # Separation monitor inputs
-        self._spin_row(
-            constraints,
-            "Separation warning (m)",
-            self.separation_warning_var,
-            0,
-            100,
-            2,
-            2,
-            increment=0.5
-        )
-
-        self._spin_row(
-            constraints,
-            "Critical separation (m)",
-            self.separation_critical_var,
-            0,
-            100,
-            3,
-            0,
-            increment=0.5
-        )
-
-        workflow = ttk.LabelFrame(
-            frame,
-            text="Run Workflow",
-            padding=10
-        )
-
-        workflow.pack(
-            fill="x",
-            pady=6
-        )
-
-        buttons = [
-            (
-                "0. Clean Old Processes",
-                "Clean"
-            ),
-            (
-                "1. Start Gazebo Simulation",
-                "Gazebo"
-            ),
-            (
-                "2. Start Aerostack2 Stack",
-                "Aerostack2"
-            ),
-            (
-                "3. Start Ground Station / RViz2",
-                "GroundStation"
-            ),
-            (
-                "4. Run Planner",
-                "Planner"
-            ),
-            (
-                "5. Start Pose + Separation Logging",
-                "StartLogging"
-            ),
-            (
-                "6. Run Mission",
-                "Mission"
-            ),
-            (
-                "7. Stop Pose + Separation Logging",
-                "StopLogging"
-            ),
-            (
-                "8. Analyse Run",
-                "Analysis"
-            ),
-        ]
-
-        for idx, (label, name) in enumerate(buttons):
-
-            row = idx // 2
-            col = (idx % 2) * 2
-
-            ttk.Button(
-                workflow,
-                text=label,
-                command=lambda n=name: self.start_command(n)
-            ).grid(
-                row=row,
-                column=col,
-                sticky="ew",
-                padx=4,
-                pady=4
-            )
-
-            ttk.Button(
-                workflow,
-                text=f"Stop {name}",
-                command=lambda n=name:
-                    self.process_manager.stop(n)
-            ).grid(
-                row=row,
-                column=col + 1,
-                sticky="ew",
-                padx=4,
-                pady=4
-            )
-
-        for col in range(4):
-            workflow.columnconfigure(
-                col,
-                weight=1
-            )
-
-        ttk.Label(
-            frame,
-            text=(
-                "Order: Clean → Gazebo → Aerostack2 → "
-                "Ground Station → Planner if needed → "
-                "Start Logging → Mission → Stop Logging → "
-                "Analyse Run"
-            ),
-            justify="left",
-        ).pack(
-            fill="x",
-            pady=8
-        )
-
-        return frame
-
-    def _build_commands_tab(self, parent):
-        """
-        Build the Commands tab with a scrollable list
-        of editable command text boxes.
-        """
-
-        outer = ttk.Frame(
-            parent,
-            padding=10
-        )
-
-        ttk.Label(
-            outer,
-            text=(
-                "Commands are preloaded from the updated "
-                "project setup. You do not need to edit "
-                "these unless paths change."
-            ),
-            justify="left",
-        ).pack(
-            fill="x",
-            pady=(0, 8)
-        )
-
-        canvas = tk.Canvas(outer)
-
-        scrollbar = ttk.Scrollbar(
-            outer,
-            orient="vertical",
-            command=canvas.yview
-        )
-
-        scroll_frame = ttk.Frame(
-            canvas
-        )
-
-        scroll_frame.bind(
-            "<Configure>",
-            lambda event: canvas.configure(
-                scrollregion=canvas.bbox("all")
-            )
-        )
-
-        canvas.create_window(
-            (0, 0),
-            window=scroll_frame,
-            anchor="nw"
-        )
-
-        canvas.configure(
-            yscrollcommand=scrollbar.set
-        )
-
-        canvas.pack(
-            side="left",
-            fill="both",
-            expand=True
-        )
-
-        scrollbar.pack(
-            side="right",
-            fill="y"
-        )
-
-        for name, command in self.default_commands().items():
-
-            group = ttk.LabelFrame(
-                scroll_frame,
-                text=name,
-                padding=6
-            )
-
-            group.pack(
-                fill="x",
-                expand=True,
-                pady=6
-            )
-
-            text = tk.Text(
-                group,
-                height=10,
-                wrap="none",
-                font=("Monospace", 10)
-            )
-
-            text.insert(
-                "1.0",
-                command
-            )
-
-            text.pack(
-                fill="x",
-                expand=True
-            )
-
-            self.command_widgets[
-                name
-            ] = text
-
-        return outer
-
-    def _build_logs_tab(self, parent):
-        """
-        Build the Logs tab with a scrollable text area
-        for displaying logs.
-        """
-
-        frame = ttk.Frame(
-            parent,
-            padding=10
-        )
-
-        top = ttk.Frame(
-            frame
-        )
-
-        top.pack(
-            fill="x"
-        )
-
-        ttk.Button(
-            top,
-            text="Clear Log",
-            command=self.clear_log
-        ).pack(
-            side="left",
-            padx=4
-        )
-
-        ttk.Button(
-            top,
-            text="Copy Log",
-            command=self.copy_log
-        ).pack(
-            side="left",
-            padx=4
-        )
-
-        self.log_text = tk.Text(
-            frame,
-            wrap="none",
-            font=("Monospace", 10),
-            state="disabled"
-        )
-
-        self.log_text.pack(
-            fill="both",
-            expand=True,
-            pady=8
-        )
-
-        return frame
-
-    def _entry_row(
-        self,
-        parent,
-        label,
-        var,
-        browse_cmd,
-        row
-    ):
-        """
-        Create a labeled entry row with a browse button.
-        """
-
-        ttk.Label(
-            parent,
-            text=label
-        ).grid(
-            row=row,
-            column=0,
-            sticky="w",
-            pady=4
-        )
-
-        ttk.Entry(
-            parent,
-            textvariable=var
-        ).grid(
-            row=row,
-            column=1,
-            sticky="ew",
-            padx=4
-        )
-
-        ttk.Button(
-            parent,
-            text="Browse",
-            command=browse_cmd
-        ).grid(
-            row=row,
-            column=2,
-            padx=4
-        )
-
-    def _spin_row(
-        self,
-        parent,
-        label,
-        var,
-        low,
-        high,
-        row,
-        col,
-        increment=1
-    ):
-        """
-        Create a labeled spinbox row for numeric input.
-        """
-
-        ttk.Label(
-            parent,
-            text=label
-        ).grid(
-            row=row,
-            column=col,
-            sticky="w",
-            pady=4,
-            padx=4
-        )
-
-        ttk.Spinbox(
-            parent,
-            textvariable=var,
-            from_=low,
-            to=high,
-            increment=increment,
-            width=12
-        ).grid(
-            row=row,
-            column=col + 1,
-            sticky="w",
-            pady=4,
-            padx=4
-        )
-
-    def default_commands(self):
-        """
-        Returns a dictionary of default commands for each workflow step.
-        These commands are preloaded into the Commands tab and can be
-        edited by the user.
-        """
-
-        return {
-
-            "Clean": "\n".join([
-                # The bracketed patterns match the target process names but
-                # cannot match this managed shell's own command line.
-                "pkill -INT -f '[s]eparation_monitor.py' || true",
-                "pkill -INT -f '[i]gn gazebo' || true",
-                "pkill -INT -f '[g]zserver' || true",
-                "pkill -INT -f '[g]zclient' || true",
-                "pkill -INT -f '[p]x4' || true",
-                "pkill -INT -f '[r]viz2' || true",
-                "pkill -INT -f '[p]arameter_bridge' || true",
-                "pkill -INT -f '[r]os_gz_bridge' || true",
-                "sleep 3",
-                "pkill -TERM -f '[s]eparation_monitor.py' || true",
-                "pkill -TERM -f '[i]gn gazebo' || true",
-                "pkill -TERM -f '[g]zserver' || true",
-                "pkill -TERM -f '[g]zclient' || true",
-                "pkill -TERM -f '[p]x4' || true",
-                "pkill -TERM -f '[r]viz2' || true",
-                "pkill -TERM -f '[p]arameter_bridge' || true",
-                "pkill -TERM -f '[r]os_gz_bridge' || true",
-                "rm -f /dev/shm/fastrtps_* 2>/dev/null || true",
-                "rm -f /dev/shm/sem.fastrtps_* 2>/dev/null || true",
-                (
-                    "echo 'Old Gazebo, ROS, PX4, RViz, "
-                    "separation monitor and Fast DDS "
-                    "resources cleaned.'"
-                ),
-            ]),
-
-            "Gazebo": "\n".join([
-                "cd {PROJECT_DIR}",
-                "export LIBGL_ALWAYS_SOFTWARE=1",
-                "source /opt/ros/humble/setup.bash",
-                (
-                    "source "
-                    "/opt/ros/humble/share/aerostack2/"
-                    "local_setup.bash"
-                ),
-                (
-                    "ros2 launch as2_gazebo_assets "
-                    "launch_simulation.py \\"
-                ),
-                (
-                    "  simulation_config_file:="
-                    "{WORLD_SWARM_FILE}"
-                ),
-            ]),
-
-            "Aerostack2": "\n".join([
-                "source /opt/ros/humble/setup.bash",
-                (
-                    "source "
-                    "/opt/ros/humble/share/aerostack2/"
-                    "local_setup.bash"
-                ),
-                "cd {PROJECT_GAZEBO_DIR}",
-                # Aerostack's launcher checks for a terminal. The dashboard
-                # captures output through a pipe, so provide a pseudo-terminal.
-                (
-                    "script -q -e -f -c "
-                    "\"./launch_as2.bash -m\" /dev/null"
-                ),
-            ]),
-
-            "GroundStation": "\n".join([
-                "export LIBGL_ALWAYS_SOFTWARE=1",
-                "source /opt/ros/humble/setup.bash",
-                (
-                    "source "
-                    "/opt/ros/humble/share/aerostack2/"
-                    "local_setup.bash"
-                ),
-                "cd {PROJECT_GAZEBO_DIR}",
-                # Ground-station launcher also requires a terminal.
-                (
-                    "script -q -e -f -c "
-                    "\"./launch_ground_station.bash -m -t -v\" "
-                    "/dev/null"
-                ),
-            ]),
-
-            "Planner": "\n".join([
-                "source /opt/ros/humble/setup.bash",
-                "cd {PROJECT_DIR}",
-                'python3 "DECK_GA & QuickNav.py"',
-            ]),
-
-            "StartLogging": "\n".join([
-                "source /opt/ros/humble/setup.bash",
-                (
-                    "source "
-                    "/opt/ros/humble/share/aerostack2/"
-                    "local_setup.bash"
-                ),
-                "cd {PROJECT_DIR}",
-                "",
-                "# Create the run folder",
-                "./scripts/create_run_folder.sh {RUN_LABEL}",
-                "",
-                "# Start existing UAV pose logging",
-                "./scripts/start_pose_logging.sh",
-                "",
-                "# Get the run folder created above",
-                "RUN_ID=$(cat runs/latest_run.txt)",
-                "",
-                "# Build UAV namespaces dynamically",
-                'NAMESPACES=""',
-                "for ((i=0; i<{NUM_UAVS}; i++)); do",
-                '  NAMESPACES="$NAMESPACES drone$i"',
-                "done",
-                "",
-                (
-                    'echo "Starting separation monitor '
-                    'for:$NAMESPACES"'
-                ),
-                (
-                    'echo "Warning distance: '
-                    '{SEPARATION_WARNING} m"'
-                ),
-                (
-                    'echo "Critical distance: '
-                    '{SEPARATION_CRITICAL} m"'
-                ),
-                (
-                    'echo "Separation output: '
-                    'runs/$RUN_ID"'
-                ),
-                "",
-                "# Start separation monitor in background",
-                "python3 scripts/separation_monitor.py \\",
-                "  --namespaces $NAMESPACES \\",
-                (
-                    "  --warning "
-                    "{SEPARATION_WARNING} \\"
-                ),
-                (
-                    "  --critical "
-                    "{SEPARATION_CRITICAL} \\"
-                ),
-                '  --output_dir "runs/$RUN_ID" \\',
-                (
-                    '  > "runs/$RUN_ID/'
-                    'separation_monitor.log" 2>&1 &'
-                ),
-                "",
-                "SEPARATION_PID=$!",
-                (
-                    'echo "$SEPARATION_PID" > '
-                    '"runs/$RUN_ID/'
-                    'separation_monitor.pid"'
-                ),
-                "",
-                (
-                    'echo "Separation monitor PID: '
-                    '$SEPARATION_PID"'
-                ),
-                (
-                    'echo "Pose and separation '
-                    'logging started."'
-                ),
-            ]),
-
-            "Mission": "\n".join([
-                "source /opt/ros/humble/setup.bash",
-                (
-                    "source "
-                    "/opt/ros/humble/share/aerostack2/"
-                    "local_setup.bash"
-                ),
-                "cd {PROJECT_DIR}",
-                (
-                    "python3 "
-                    "deckga_quicknav_ros2/"
-                    "deckga_as2_execute.py \\"
-                ),
-                (
-                    "  --deckga_pkl "
-                    "{MISSION_FILE} \\"
-                ),
-                (
-                    "  --first_wp_wait "
-                    "{FIRST_WP_WAIT} \\"
-                ),
-                "  --ensure_reach \\",
-                "  --verbose",
-            ]),
-
-            "StopLogging": "\n".join([
-                "cd {PROJECT_DIR}",
-                "",
-                "RUN_ID=$(cat runs/latest_run.txt)",
-                "",
-                "# Stop separation monitor",
-                (
-                    'if [ -f '
-                    '"runs/$RUN_ID/'
-                    'separation_monitor.pid" ]; then'
-                ),
-                (
-                    '  SEPARATION_PID=$(cat '
-                    '"runs/$RUN_ID/'
-                    'separation_monitor.pid")'
-                ),
-                "",
-                (
-                    '  if kill -0 '
-                    '"$SEPARATION_PID" '
-                    '2>/dev/null; then'
-                ),
-                (
-                    '    echo "Stopping separation '
-                    'monitor PID '
-                    '$SEPARATION_PID"'
-                ),
-                (
-                    '    kill -INT '
-                    '"$SEPARATION_PID"'
-                ),
-                "    sleep 1",
-                "  fi",
-                "",
-                (
-                    '  rm -f '
-                    '"runs/$RUN_ID/'
-                    'separation_monitor.pid"'
-                ),
-                "fi",
-                "",
-                "# Stop existing pose logging",
-                "./scripts/stop_pose_logging.sh",
-                "",
-                (
-                    'echo "Pose and separation '
-                    'logging stopped."'
-                ),
-            ]),
-
-            "Analysis": "\n".join([
-                "cd {PROJECT_DIR}",
-                # Support both repository layouts used by this project.
-                "if [ -f scripts/analyse_run.py ]; then",
-                "  python3 scripts/analyse_run.py",
-                "elif [ -f analyse_run.py ]; then",
-                "  python3 analyse_run.py",
-                "else",
-                (
-                    "  echo 'Analysis script not found in the project "
-                    "root or scripts directory.'"
-                ),
-                "  exit 1",
-                "fi",
-            ]),
-        }
-
-    def context(self):
-        """
-        Returns a dictionary of context variables for
-        command formatting.
-        """
-
-        project_dir = Path(
-            self.project_dir_var.get()
-        ).expanduser()
-
-        project_gazebo_dir = (
-            project_dir
-            / "aerostack_examples"
-            / "02_examples_gazebo_project"
-            / "project_gazebo"
-        )
-
-        world_swarm_file = (
-            project_gazebo_dir
-            / "config/world_swarm.yaml"
-        )
-
-        return {
-            "PROJECT_DIR":
-                str(project_dir),
-
-            "PROJECT_GAZEBO_DIR":
-                str(project_gazebo_dir),
-
-            "WORLD_SWARM_FILE":
-                str(world_swarm_file),
-
-            "MISSION_FILE":
-                str(
-                    Path(
-                        self.mission_file_var.get()
-                    ).expanduser()
-                ),
-
-            "RUN_ID":
-                self.run_id_var.get().strip(),
-
-            "RUN_LABEL":
-                self.run_label_var.get().strip()
-                or "baseline",
-
-            "FIRST_WP_WAIT":
-                str(
-                    self.first_wp_wait_var.get()
-                ),
-
-            "NUM_UAVS":
-                str(
-                    self.num_uavs_var.get()
-                ),
-
-            "SEPARATION_WARNING":
-                str(
-                    self.separation_warning_var.get()
-                ),
-
-            "SEPARATION_CRITICAL":
-                str(
-                    self.separation_critical_var.get()
-                ),
-        }
-
-    def render_command(self, name):
-        """
-        Render the command for the given workflow step
-        by formatting it with the current context.
-        """
-
-        command = self.command_widgets[
-            name
-        ].get(
-            "1.0",
-            "end"
-        ).strip()
-
-        return command.format(
-            **self.context()
-        )
-
-    def start_command(self, name):
-        """
-        Start the command for the given workflow step
-        in a subprocess.
-        """
-
-        command = self.render_command(
-            name
-        )
-
-        self.process_manager.start(
-            name,
-            command,
-            cwd=str(
-                Path(
-                    self.project_dir_var.get()
-                ).expanduser()
-            )
-        )
-
-    def enqueue_log(
-        self,
-        source: str,
-        message: str
-    ) -> None:
-        """
-        Thread-safe entry point used by subprocess
-        reader threads.
-        """
-
-        self.log_queue.put(
-            (source, message)
-        )
-
-    def process_log_queue(self) -> None:
-        """
-        Drain queued log messages on the Tkinter
-        main thread only.
-        """
-
-        if self._closing:
-            return
-
-        lines = []
-
-        try:
-            while len(lines) < 250:
-
-                source, message = (
-                    self.log_queue.get_nowait()
-                )
-
-                timestamp = (
-                    datetime.now().strftime(
-                        "%H:%M:%S"
-                    )
-                )
-
-                lines.append(
-                    f"[{timestamp}] "
-                    f"[{source}] "
-                    f"{message}\n"
-                )
-
-        except queue.Empty:
-            pass
-
-        if (
-            lines
-            and self.log_text.winfo_exists()
-        ):
-
-            self.log_text.configure(
-                state="normal"
-            )
-
-            self.log_text.insert(
-                "end",
-                "".join(lines)
-            )
-
-            max_lines = 5000
-
-            current_lines = int(
-                self.log_text.index(
-                    "end-1c"
-                ).split(".")[0]
-            )
-
-            if current_lines > max_lines:
-                self.log_text.delete(
-                    "1.0",
-                    (
-                        f"{current_lines - max_lines}"
-                        ".0"
-                    )
-                )
-
-            self.log_text.see(
-                "end"
-            )
-
-            self.log_text.configure(
-                state="disabled"
-            )
-
-        self.after(
-            50,
-            self.process_log_queue
-        )
-
-    def update_status(self):
-        """
-        Update the status bar with the current
-        running processes.
-        """
-
-        if self._closing:
-            return
-
-        running = [
-            name
-            for name in self.command_widgets
-            if self.process_manager.is_running(
-                name
-            )
-        ]
-
-        if running:
-
-            self.status_var.set(
-                " | ".join(
-                    f"{name}: running"
-                    for name in running
-                )
-            )
-
-        else:
-
-            self.status_var.set(
-                "Ready"
-            )
-
-        self.after(
-            1000,
-            self.update_status
-        )
-
-    def browse_project_dir(self):
-        """
-        Open a directory selection dialog to choose
-        the project directory.
-        """
-
-        selected = filedialog.askdirectory(
-            initialdir=self.project_dir_var.get()
-        )
-
-        if selected:
-            self.project_dir_var.set(
-                selected
-            )
-
-    def browse_mission_file(self):
-        """
-        Open a file selection dialog to choose the
-        mission .pkl file.
-        """
-
-        selected = filedialog.askopenfilename(
-            initialdir=self.project_dir_var.get(),
-            filetypes=[
-                (
-                    "Mission files",
-                    "*.pkl"
-                ),
-                (
-                    "All files",
-                    "*.*"
-                ),
-            ],
-        )
-
-        if selected:
-            self.mission_file_var.set(
-                selected
-            )
-
-    def new_run_id(self):
-        """
-        Generate a new run ID based on the current
-        timestamp and the run label.
-        """
-
-        label = (
-            self.run_label_var.get().strip()
-            or "baseline"
-        )
-
-        self.run_id_var.set(
-            (
-                f"{label}_"
-                f"{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-            )
-        )
-
-    def clear_log(self):
-        self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
-        self.log_text.configure(state="disabled")
-
-    def copy_log(self):
-        """
-        Copy the contents of the log text widget
-        to the clipboard.
-        """
-
-        self.clipboard_clear()
-
-        self.clipboard_append(
-            self.log_text.get(
-                "1.0",
-                "end"
-            )
-        )
-
-    def on_close(self):
-        """
-        Handle the window close event.
-        Stop all running subprocesses and destroy
-        the main window.
-        """
-
-        self._closing = True
-
-        running = [
-            name
-            for name in self.command_widgets
-            if self.process_manager.is_running(
-                name
-            )
-        ]
-
-        if running:
-            self.process_manager.stop_all()
-
-        self.destroy()
-
-
-
-# V7 additions: all Tk drawing stays on the main thread. ROS is optional.
-import json
-import math
-import time
-import traceback
-from collections import deque
-from itertools import combinations
-from tkinter import messagebox, simpledialog
-
-
 class RosTelemetryWorker:
-    """Discover configured ROS topics, retain only the latest sample per field."""
-    def __init__(self, namespaces, templates, log):
-        self.namespaces, self.templates, self.log = namespaces, templates, log
+    """ROS subscriptions owned entirely by the telemetry subprocess."""
+    def __init__(self, namespaces, templates, log, emit):
+        self.namespaces = namespaces
+        self.templates = templates
+        self.log = log
+        self.emit = emit
         self.stop_event = threading.Event()
-        self.lock = threading.Lock()
-        self.pending = {}
-        self.thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
-
-    def emit(self, namespace, field, value):
-        with self.lock:
-            self.pending[(namespace, field)] = (time.monotonic(), value)
-
-    def drain(self):
-        with self.lock:
-            result, self.pending = self.pending, {}
-        return result
 
     def run(self):
         context = node = executor = None
@@ -1652,7 +419,6 @@ class RosTelemetryWorker:
         except (AttributeError, TypeError, ValueError):
             pass
 
-
 class RosTelemetry:
     """ROS runs in a separate process; only the Tk main thread receives data."""
     def __init__(self, namespaces, templates, log):
@@ -1713,41 +479,28 @@ class RosTelemetry:
                 continue
         return result
 
-
 def run_ros_worker():
     import socket
     import sys
     channel = socket.socket(fileno=int(sys.argv[2]))
     channel.setblocking(False)
-    worker = RosTelemetryWorker.__new__(RosTelemetryWorker)
-    worker.namespaces = json.loads(sys.argv[3])
-    worker.templates = json.loads(sys.argv[4])
-    worker.stop_event = threading.Event()
     def send(packet):
         try:
             channel.send(json.dumps(packet).encode('utf-8'))
         except (BlockingIOError, OSError):
             # Drop packets under load instead of blocking ROS or Tk.
             pass
-    worker.log = lambda source, text: send({'kind': 'log', 'text': text})
-    worker.emit = lambda ns, field, value: send({
+    log = lambda source, text: send({'kind': 'log', 'text': text})
+    emit = lambda ns, field, value: send({
         'kind': 'sample', 'namespace': ns, 'field': field,
         'time': time.monotonic(), 'value': value})
+    worker = RosTelemetryWorker(json.loads(sys.argv[3]), json.loads(sys.argv[4]), log, emit)
     signal.signal(signal.SIGTERM, lambda *_: worker.stop_event.set())
     signal.signal(signal.SIGINT, lambda *_: worker.stop_event.set())
     try:
         worker.run()
     finally:
         channel.close()
-
-
-# V8: mission-oriented layout and status. All widget access is on Tk's thread.
-import re
-import shlex
-import sys
-import pickle
-import hashlib
-
 
 def parse_route_data(data, namespaces, frame=''):
     """Accept explicit coordinate routes only. Never guess permutation semantics."""
@@ -1785,7 +538,6 @@ def parse_route_data(data, namespaces, frame=''):
         raise ValueError('No routes found.')
     return clean, frame.strip()
 
-
 class RouteUnpickler(pickle.Unpickler):
     """Load plain data and NumPy arrays; reject arbitrary project classes/functions."""
     def find_class(self, module, name):
@@ -1797,15 +549,18 @@ class RouteUnpickler(pickle.Unpickler):
             raise pickle.UnpicklingError(f'Unsupported pickle class {module}.{name}; export coordinate routes to JSON.')
         return super().find_class(module, name)
 
+class GroundControlDashboard(tk.Tk):
+    """Application state, UI and mission workflow; no legacy dashboard superclass."""
 
-class GroundControlDashboard(Dashboard):
     COLORS = ['#087e8b', '#b75e00', '#7545b8', '#267549', '#b22a56']
+
     STEPS = [('Gazebo', '1  Gazebo'), ('Aerostack2', '2  Aerostack2'),
              ('GroundStation', '3  RViz / ground station'), ('Planner', '4  Plan routes'),
              ('StartLogging', '5  Start logging'), ('Mission', '6  Run mission'),
              ('StopLogging', '7  Stop logging'), ('Analysis', '8  Analyse run')]
 
     def __init__(self):
+        super().__init__()
         self.telemetry = None
         self.samples, self.trails, self.routes = {}, {}, {}
         self.trail_starts = {}
@@ -1832,11 +587,24 @@ class GroundControlDashboard(Dashboard):
         self._pixel_vehicles = {}
         self._map_transform = None
         self._closing_worker = None
-        super().__init__()
+        project = Path.home() / 'Documents/GitHub/MultiUAV_PathPlanning_Sim'
+        self.project_dir_var = tk.StringVar(value=str(project))
+        self.mission_file_var = tk.StringVar(value=str(project / 'deckga_quicknav_output.pkl'))
+        self.run_id_var = tk.StringVar(value='No run created')
+        self.run_label_var = tk.StringVar(value='baseline')
+        self.first_wp_wait_var = tk.DoubleVar(value=4.0)
+        self.separation_warning_var = tk.DoubleVar(value=5.0)
+        self.separation_critical_var = tk.DoubleVar(value=3.0)
+        self.log_queue = queue.Queue()
+        self._closing = False
+        self.process_manager = ProcessManager(self.enqueue_log)
+        self.command_widgets = {}
+        self._build_ui()
+        self.after(50, self.process_log_queue)
+        self.protocol('WM_DELETE_WINDOW', self.on_close)
         self.title('Multi-UAV Ground Control • V8.1')
         self.geometry(f'{min(1440, self.winfo_screenwidth()-60)}x{min(920, self.winfo_screenheight()-100)}')
         self.minsize(980, 650)
-        self.run_id_var.set('No run created')
         self.after(100, self.refresh_gcs)
 
     def _build_ui(self):
@@ -1859,7 +627,6 @@ class GroundControlDashboard(Dashboard):
         self.route_frame_var = tk.StringVar(value='earth')
         self.selected = tk.StringVar(value=self.namespaces[0])
         self.follow_var = tk.BooleanVar(value=False)
-        self.status_var = tk.StringVar(value='Ready')
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill='both', expand=True)
         self.gcs = self.build_gcs(self.notebook)
@@ -2066,7 +833,7 @@ class GroundControlDashboard(Dashboard):
         text.insert('end','\n'.join(self.events));text.configure(state='disabled')
 
     def enqueue_log(self,source,message):
-        super().enqueue_log(source,message)
+        self.log_queue.put((source, message))
         try:self.ui_events.put_nowait((source,message))
         except queue.Full:pass
 
@@ -2093,7 +860,7 @@ class GroundControlDashboard(Dashboard):
         if names==self.namespaces:return True
         if (self.telemetry and self.telemetry.is_alive()) or self.process_manager.is_running('Mission') or self.logging_state not in ('Not started','Stopped'):
             messagebox.showinfo('Fleet','Disconnect telemetry and stop the mission/logging before changing the fleet.');return False
-        self.namespaces=names;self.num_uavs_var.set(len(names));self.selector.configure(values=names)
+        self.namespaces=names;self.selector.configure(values=names)
         self.selected.set(names[0]);self.samples.clear();self.clear_trails();self.routes.clear();self.route_source=None
         self.fleet.delete(*self.fleet.get_children())
         for ns in names:self.fleet.insert('','end',iid=ns,values=(ns,'No data','—','—','—','—'))
@@ -2124,25 +891,30 @@ class GroundControlDashboard(Dashboard):
         ttk.Button(win,text='Save',command=save).grid(row=6,column=1,pady=8)
 
     def context(self):
-        context=super().context()
-        for key in ('PROJECT_DIR','PROJECT_GAZEBO_DIR','WORLD_SWARM_FILE','MISSION_FILE','RUN_ID','RUN_LABEL'):
-            context[key]=shlex.quote(context[key])
-        context['NAMESPACES']=' '.join(shlex.quote(n) for n in self.namespaces)
-        context['NUM_UAVS']=str(len(self.namespaces))
+        """Resolve command values once; quote user-controlled paths for Bash."""
+        project = Path(self.project_dir_var.get()).expanduser()
+        gazebo = project / 'aerostack_examples/02_examples_gazebo_project/project_gazebo'
+        paths = {
+            'PROJECT_DIR': str(project),
+            'PROJECT_GAZEBO_DIR': str(gazebo),
+            'WORLD_SWARM_FILE': str(gazebo / 'config/world_swarm.yaml'),
+            'MISSION_FILE': str(Path(self.mission_file_var.get()).expanduser()),
+            'RUN_ID': self.run_id_var.get().strip(),
+            'RUN_LABEL': self.run_label_var.get().strip() or 'baseline',
+        }
+        context = {key: shlex.quote(value) for key, value in paths.items()}
+        context.update({
+            'FIRST_WP_WAIT': str(self.first_wp_wait_var.get()),
+            'NUM_UAVS': str(len(self.namespaces)),
+            'NAMESPACES': ' '.join(shlex.quote(ns) for ns in self.namespaces),
+            'SEPARATION_WARNING': str(self.separation_warning_var.get()),
+            'SEPARATION_CRITICAL': str(self.separation_critical_var.get()),
+        })
         return context
 
     def default_commands(self):
-        commands=super().default_commands()
-        # Direct namespace arguments replace a second, independently generated fleet.
-        old='NAMESPACES=""\nfor ((i=0; i<{NUM_UAVS}; i++)); do\n  NAMESPACES="$NAMESPACES drone$i"\ndone'
-        commands['StartLogging']=commands['StartLogging'].replace(old,'NAMESPACES="{NAMESPACES}"')
-        # Run label controls the existing folder script; actual folder is read back.
-        commands['StartLogging']='set -e\n'+commands['StartLogging']
-        commands['StopLogging']='set -e\n'+commands['StopLogging']
-        # Do not unlink DDS resources while detached ROS nodes may still use them.
-        commands['Clean']='\n'.join(line for line in commands['Clean'].splitlines() if not line.startswith('rm -f /dev/shm/'))
-        commands['Clean']=commands['Clean'].replace('and Fast DDS resources cleaned.','processes signalled. Restart the VM if stale DDS resources persist.')
-        return commands
+        """Return a fresh copy of the editable workflow commands."""
+        return DEFAULT_COMMANDS.copy()
 
     def render_command(self,name):
         text=self.command_widgets[name].get('1.0','end').strip()
@@ -2370,8 +1142,22 @@ class GroundControlDashboard(Dashboard):
         return 'Not started'
 
     def refresh_gcs(self):
-        if self._closing:return
+        """Run one UI update on the Tk thread; ROS stays in its own process."""
+        if self._closing:
+            return
         self.handle_events()
+        self._receive_telemetry()
+        now = time.monotonic()
+        self._refresh_processes(now)
+        fresh = self._refresh_fleet()
+        closest, known, pair_ids = self._refresh_separation()
+        self._refresh_workflow(fresh)
+        self._refresh_summary(now, fresh, closest, known, pair_ids)
+        self.draw_map(self.namespaces)
+        self.draw_attitude()
+        self.after(150, self.refresh_gcs)
+
+    def _receive_telemetry(self):
         if self.telemetry:
             for key,item in self.telemetry.drain().items():
                 self.samples[key]=item;ns,field=key
@@ -2384,7 +1170,8 @@ class GroundControlDashboard(Dashboard):
                     self.trail_starts.setdefault(ns,(p['x'],p['y'],p['frame']))
                     trail.append((p['x'],p['y'],p['frame']))
             self.telemetry.is_alive()
-        now=time.monotonic()
+
+    def _refresh_processes(self, now):
         for name,managed in list(self.process_manager.processes.items()):
             code=managed.process.poll()
             if code is not None and name not in self.finished:
@@ -2395,6 +1182,8 @@ class GroundControlDashboard(Dashboard):
                 if name=='StartLogging' and code!=0:self.logging_state='Start failed'
         if now-self._last_disk_check>1:
             self._last_disk_check=now;self.inspect_logging()
+
+    def _refresh_fleet(self):
         fresh=sum(self.sample(ns,'pose') is not None for ns in self.namespaces)
         connected=bool(self.telemetry and not self.telemetry.stop_event.is_set() and self.telemetry.process.poll() is None)
         if not connected:link='Disconnected'
@@ -2411,6 +1200,9 @@ class GroundControlDashboard(Dashboard):
             bt=f'{pct*100:.0f}%' if math.isfinite(pct) and 0<=pct<=1 else (f"{battery['voltage']:.1f} V" if battery and math.isfinite(battery['voltage']) else '—')
             mode=self.platform_text(platform)
             self.fleet.item(ns,values=(ns,self.pose_status(ns),f"{p['z']:.1f}" if p else '—',f'{speed:.1f}' if speed is not None else '—',bt,mode))
+        return fresh
+
+    def _refresh_separation(self):
         closest=None;known=0;pair_ids=[]
         try:
             warning,critical=self.separation_warning_var.get(),self.separation_critical_var.get()
@@ -2431,6 +1223,9 @@ class GroundControlDashboard(Dashboard):
             self._last_pair_states[key]=state
         for key in self.separation.get_children():
             if key not in pair_ids:self.separation.delete(key)
+        return closest, known, pair_ids
+
+    def _refresh_workflow(self, fresh):
         for name,button in self.step_buttons.items():
             running=self.process_manager.is_running(name);state=self.process_state(name)
             if name=='StartLogging' and self.logging_state!='Not started':state=self.logging_state
@@ -2440,6 +1235,8 @@ class GroundControlDashboard(Dashboard):
         for name in ('Gazebo','Aerostack2','StartLogging','Mission'):
             if self.process_state(name)=='Not started' and str(self.step_buttons[name]['state'])!='disabled':
                 self.step_buttons[name].configure(style='Next.TButton');break
+
+    def _refresh_summary(self, now, fresh, closest, known, pair_ids):
         mission='Idle'
         if self.mission_started:
             mission=self.process_state('Mission')
@@ -2450,8 +1247,7 @@ class GroundControlDashboard(Dashboard):
         elapsed=int((self.mission_ended or now)-self.mission_started) if self.mission_started else 0
         self.summary_vars['ELAPSED'].set(f'{elapsed//60:02}:{elapsed%60:02}')
         self.summary_vars['CLOSEST PAIR'].set((f'{closest[1]} / {closest[2]}\n{closest[0]:.2f} m · {closest[3]}' + (' (partial)' if known<len(pair_ids) else '')) if closest else ('N/A · one UAV' if not pair_ids else 'Unknown'))
-        self.draw_map(self.namespaces);self.draw_attitude()
-        self.after(150,self.refresh_gcs)
+
 
     @staticmethod
     def platform_text(value):
@@ -2552,6 +1348,115 @@ class GroundControlDashboard(Dashboard):
         if alive or (self._closing_worker and self._closing_worker.is_alive()):self.after(100,self._finish_close)
         else:self.destroy()
 
+    def _build_commands_tab(self, parent):
+        """
+            Build the Commands tab with a scrollable list
+            of editable command text boxes.
+            """
+        outer = ttk.Frame(parent, padding=10)
+        ttk.Label(outer, text='Commands are preloaded from the updated project setup. You do not need to edit these unless paths change.', justify='left').pack(fill='x', pady=(0, 8))
+        canvas = tk.Canvas(outer)
+        scrollbar = ttk.Scrollbar(outer, orient='vertical', command=canvas.yview)
+        scroll_frame = ttk.Frame(canvas)
+        scroll_frame.bind('<Configure>', lambda event: canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.create_window((0, 0), window=scroll_frame, anchor='nw')
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side='left', fill='both', expand=True)
+        scrollbar.pack(side='right', fill='y')
+        for name, command in self.default_commands().items():
+            group = ttk.LabelFrame(scroll_frame, text=name, padding=6)
+            group.pack(fill='x', expand=True, pady=6)
+            text = tk.Text(group, height=10, wrap='none', font=('Monospace', 10))
+            text.insert('1.0', command)
+            text.pack(fill='x', expand=True)
+            self.command_widgets[name] = text
+        return outer
+
+    def _build_logs_tab(self, parent):
+        """
+            Build the Logs tab with a scrollable text area
+            for displaying logs.
+            """
+        frame = ttk.Frame(parent, padding=10)
+        top = ttk.Frame(frame)
+        top.pack(fill='x')
+        ttk.Button(top, text='Clear Log', command=self.clear_log).pack(side='left', padx=4)
+        ttk.Button(top, text='Copy Log', command=self.copy_log).pack(side='left', padx=4)
+        self.log_text = tk.Text(frame, wrap='none', font=('Monospace', 10), state='disabled')
+        self.log_text.pack(fill='both', expand=True, pady=8)
+        return frame
+
+    def _entry_row(self, parent, label, var, browse_cmd, row):
+        """
+            Create a labeled entry row with a browse button.
+            """
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', pady=4)
+        ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky='ew', padx=4)
+        ttk.Button(parent, text='Browse', command=browse_cmd).grid(row=row, column=2, padx=4)
+
+    def _spin_row(self, parent, label, var, low, high, row, col, increment=1):
+        """
+            Create a labeled spinbox row for numeric input.
+            """
+        ttk.Label(parent, text=label).grid(row=row, column=col, sticky='w', pady=4, padx=4)
+        ttk.Spinbox(parent, textvariable=var, from_=low, to=high, increment=increment, width=12).grid(row=row, column=col + 1, sticky='w', pady=4, padx=4)
+
+    def process_log_queue(self) -> None:
+        """
+            Drain queued log messages on the Tkinter
+            main thread only.
+            """
+        if self._closing:
+            return
+        lines = []
+        try:
+            while len(lines) < 250:
+                source, message = self.log_queue.get_nowait()
+                timestamp = datetime.now().strftime('%H:%M:%S')
+                lines.append(f'[{timestamp}] [{source}] {message}\n')
+        except queue.Empty:
+            pass
+        if lines and self.log_text.winfo_exists():
+            self.log_text.configure(state='normal')
+            self.log_text.insert('end', ''.join(lines))
+            max_lines = 5000
+            current_lines = int(self.log_text.index('end-1c').split('.')[0])
+            if current_lines > max_lines:
+                self.log_text.delete('1.0', f'{current_lines - max_lines}.0')
+            self.log_text.see('end')
+            self.log_text.configure(state='disabled')
+        self.after(50, self.process_log_queue)
+
+    def browse_project_dir(self):
+        """
+            Open a directory selection dialog to choose
+            the project directory.
+            """
+        selected = filedialog.askdirectory(initialdir=self.project_dir_var.get())
+        if selected:
+            self.project_dir_var.set(selected)
+
+    def browse_mission_file(self):
+        """
+            Open a file selection dialog to choose the
+            mission .pkl file.
+            """
+        selected = filedialog.askopenfilename(initialdir=self.project_dir_var.get(), filetypes=[('Mission files', '*.pkl'), ('All files', '*.*')])
+        if selected:
+            self.mission_file_var.set(selected)
+
+    def clear_log(self):
+        self.log_text.configure(state='normal')
+        self.log_text.delete('1.0', 'end')
+        self.log_text.configure(state='disabled')
+
+    def copy_log(self):
+        """
+            Copy the contents of the log text widget
+            to the clipboard.
+            """
+        self.clipboard_clear()
+        self.clipboard_append(self.log_text.get('1.0', 'end'))
 
 if __name__ == '__main__':
     import sys
@@ -2562,5 +1467,4 @@ if __name__ == '__main__':
     else:
         app = GroundControlDashboard()
         app.mainloop()
-
 
