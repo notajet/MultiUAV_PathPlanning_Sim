@@ -84,11 +84,18 @@ def launch_dashboard_simulation(project, terrain, config, renderer):
         gui.write_text(OGRE_GUI.replace('<engine>ogre2</engine>', f'<engine>{renderer}</engine>')
                        .replace('0 -90 90 0 0.65 1.57', '0 -110 210 0 0.65 1.57'))
         adapter = folder / 'ign'
-        adapter.write_text('#!/bin/bash\nif [ "$1" = gazebo ]; then\n'
-                           '  shift\n  echo "[Dashboard] Gazebo renderer: ' + renderer + '" >&2\n'
-                           '  exec ' + shlex.quote(real_ign) + ' gazebo "$@" --render-engine ' + renderer + '\n'
-                           'fi\nexec ' + shlex.quote(real_ign) + ' "$@"\n')
+        # ros_gz_sim invokes `ruby <resolved ign> ...`, so this must be Ruby,
+        # even when called explicitly through the interpreter instead of PATH.
+        adapter.write_text('#!/usr/bin/env ruby\n'
+                           'if ARGV.first == "gazebo"\n'
+                           '  renderer = ENV.fetch("MULTIUAV_GAZEBO_RENDERER")\n'
+                           '  warn "[Dashboard] Gazebo renderer: #{renderer}"\n'
+                           '  ARGV.concat(["--render-engine", renderer])\n'
+                           'end\n'
+                           'exec(ENV.fetch("MULTIUAV_REAL_IGN"), *ARGV)\n')
         adapter.chmod(0o700)
+        env['MULTIUAV_REAL_IGN'] = real_ign
+        env['MULTIUAV_GAZEBO_RENDERER'] = renderer
         env['PATH'] = str(folder) + os.pathsep + env.get('PATH', '')
         print(f'[Dashboard] World: {world}\n[Dashboard] Resources: {env["GZ_SIM_RESOURCE_PATH"]}', flush=True)
         process = subprocess.Popen(['ros2', 'launch', 'as2_gazebo_assets', 'launch_simulation.py',
