@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Taj Foley — EGH490 Multi-UAV Ground Control Dashboard, consolidated V8.1.
+"""Taj Foley — EGH490 Multi-UAV Ground Control Dashboard, V8.2 SERF setup.
 
 Run from the project directory after sourcing ROS Humble and Aerostack2:
     python3 -X faulthandler multi_uav_control_dashboard_tk.py
 
-The expandable UI, command templates, map and telemetry behaviour are retained.
+The expandable UI, command templates, map and tealemetry behaviour are retained.
 ROS runs in a separate process; callbacks never access Tk widgets.
 Mission pickle preview accepts explicit coordinate routes, not arbitrary schemas.
 """
@@ -33,6 +33,20 @@ import shlex
 import sys
 import pickle
 import hashlib
+import xml.etree.ElementTree as ET
+
+OGRE_GUI = '''<gui>
+  <plugin filename="MinimalScene" name="3D View">
+    <engine>ogre</engine><scene>scene</scene>
+    <ambient_light>0.4 0.4 0.4</ambient_light>
+    <background_color>0.8 0.8 0.8</background_color>
+    <camera_pose>0 -90 90 0 0.65 1.57</camera_pose>
+  </plugin>
+  <plugin filename="GzSceneManager" name="Scene Manager"/>
+  <plugin filename="WorldControl" name="World control"/>
+  <plugin filename="WorldStats" name="World stats"/>
+  <plugin filename="EntityTree" name="Entity tree"/>
+</gui>'''
 
 DEFAULT_COMMANDS = {'Clean': "pkill -INT -f '[s]eparation_monitor.py' || true\n"
           "pkill -INT -f '[i]gn gazebo' || true\n"
@@ -587,9 +601,12 @@ class GroundControlDashboard(tk.Tk):
         self._pixel_vehicles = {}
         self._map_transform = None
         self._closing_worker = None
-        project = Path.home() / 'Documents/GitHub/MultiUAV_PathPlanning_Sim'
+        project = Path(os.environ.get('UAV_PROJECT_DIR', str(Path.home() / 'Documents/GitHub/MultiUAV_PathPlanning_Sim'))).expanduser()
+        generated = project / 'serf/generated'
+        self.world_file_var = tk.StringVar(value=os.environ.get('AS2_SIMULATION_CONFIG', str(generated / 'world_serf.yaml' if (generated / 'world_serf.yaml').is_file() else project / 'aerostack_examples/02_examples_gazebo_project/project_gazebo/config/world_swarm.yaml')))
+        self.terrain_dir_var = tk.StringVar(value=os.environ.get('SERF_TERRAIN_REPO', str(project.parent / 'QCR_Multi-UAV_3D-SERF_Gazebo_ROS2')))
         self.project_dir_var = tk.StringVar(value=str(project))
-        self.mission_file_var = tk.StringVar(value=str(project / 'deckga_quicknav_output.pkl'))
+        self.mission_file_var = tk.StringVar(value=str(generated / 'mission.pkl' if (generated / 'mission.pkl').is_file() else project / 'deckga_quicknav_output.pkl'))
         self.run_id_var = tk.StringVar(value='No run created')
         self.run_label_var = tk.StringVar(value='baseline')
         self.first_wp_wait_var = tk.DoubleVar(value=4.0)
@@ -602,7 +619,7 @@ class GroundControlDashboard(tk.Tk):
         self._build_ui()
         self.after(50, self.process_log_queue)
         self.protocol('WM_DELETE_WINDOW', self.on_close)
-        self.title('Multi-UAV Ground Control • V8.1')
+        self.title('Multi-UAV Ground Control • V8.2')
         self.geometry(f'{min(1440, self.winfo_screenwidth()-60)}x{min(920, self.winfo_screenheight()-100)}')
         self.minsize(980, 650)
         self.after(100, self.refresh_gcs)
@@ -667,6 +684,9 @@ class GroundControlDashboard(tk.Tk):
         row = ttk.Frame(project); row.grid(row=4, column=0, columnspan=3, sticky='w')
         ttk.Button(row, text='ROS topic settings', command=self.edit_topics).pack(side='left')
         ttk.Button(row, text='Export requirements.txt', command=self.export_requirements).pack(side='left', padx=8)
+        self._entry_row(project, 'Simulation YAML', self.world_file_var, self.browse_world, 5)
+        self._entry_row(project, 'QCR terrain repository', self.terrain_dir_var, self.browse_terrain, 6)
+        ttk.Button(project, text='Load SERF setup and aerial map', command=self.load_serf_setup).grid(row=7, column=1, sticky='w', pady=6)
         run = ttk.LabelFrame(frame, text='Mission and logging', padding=10); run.pack(fill='x', pady=8)
         ttk.Label(run, text='Run label').grid(row=0, column=0, sticky='w')
         ttk.Entry(run, textvariable=self.run_label_var, width=30).grid(row=0, column=1, sticky='w', padx=5)
@@ -897,7 +917,8 @@ class GroundControlDashboard(tk.Tk):
         paths = {
             'PROJECT_DIR': str(project),
             'PROJECT_GAZEBO_DIR': str(gazebo),
-            'WORLD_SWARM_FILE': str(gazebo / 'config/world_swarm.yaml'),
+            'WORLD_SWARM_FILE': str(Path(self.world_file_var.get()).expanduser()),
+            'TERRAIN_DIR': str(Path(self.terrain_dir_var.get()).expanduser()),
             'MISSION_FILE': str(Path(self.mission_file_var.get()).expanduser()),
             'RUN_ID': self.run_id_var.get().strip(),
             'RUN_LABEL': self.run_label_var.get().strip() or 'baseline',
@@ -914,7 +935,57 @@ class GroundControlDashboard(tk.Tk):
 
     def default_commands(self):
         """Return a fresh copy of the editable workflow commands."""
-        return DEFAULT_COMMANDS.copy()
+        commands = DEFAULT_COMMANDS.copy()
+        commands['Gazebo'] = ('set -e\ncd {PROJECT_DIR}\n'
+            'export LIBGL_ALWAYS_SOFTWARE=1\n'
+            'source /opt/ros/humble/setup.bash\n'
+            'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
+            'terrain_dir={TERRAIN_DIR}\nworld_file={WORLD_SWARM_FILE}\n'
+            'export IGN_GAZEBO_RESOURCE_PATH="$(dirname "$world_file"):$terrain_dir/models:${IGN_GAZEBO_RESOURCE_PATH:-}"\n'
+            'export GZ_SIM_RESOURCE_PATH="$(dirname "$world_file"):$terrain_dir/models:${GZ_SIM_RESOURCE_PATH:-}"\n'
+            'gui_config=$(mktemp /tmp/serf-gui.XXXXXX.config)\n'
+            'trap \'rm -f "$gui_config"\' EXIT\n'
+            'cat > "$gui_config" <<\'SERF_GUI\'\n' + OGRE_GUI + '\nSERF_GUI\n'
+            'ros2 launch as2_gazebo_assets launch_simulation.py '
+            'simulation_config_file:="$world_file" gui_config_file:="$gui_config"')
+        return commands
+
+    def browse_world(self):
+        path = filedialog.askopenfilename(filetypes=[('Simulation configuration', '*.yaml *.yml *.json')])
+        if path: self.world_file_var.set(path)
+
+    def browse_terrain(self):
+        path = filedialog.askdirectory(title='Select the QCR terrain repository')
+        if path: self.terrain_dir_var.set(path)
+
+    def load_serf_setup(self):
+        """Load existing prepared assets; never regenerate or alter flight heights."""
+        try:
+            generated = Path(self.project_dir_var.get()).expanduser() / 'serf/generated'
+            terrain = Path(self.terrain_dir_var.get()).expanduser()
+            world, mission = generated / 'world_serf.yaml', generated / 'mission.pkl'
+            model = terrain / 'models/serf_gazebo_v3'
+            image_path = model / 'materials/textures/serf_gazebo_diffuse_v4_4014.png'
+            for path in (world, mission, model / 'model.sdf', image_path):
+                if not path.is_file(): raise ValueError(f'Missing asset: {path}\nRun scripts/prepare_serf.py first or check the repository paths.')
+            heightmap = ET.parse(model / 'model.sdf').find('.//visual/geometry/heightmap')
+            if heightmap is None: raise ValueError('Terrain visual heightmap not found.')
+            sx, sy, _ = map(float, heightmap.findtext('size').split())
+            px, py, _ = map(float, heightmap.findtext('pos', '0 0 0').split())
+            if not all(math.isfinite(v) for v in (sx,sy,px,py)) or min(sx,sy)<=0:
+                raise ValueError('Invalid terrain dimensions.')
+            from PIL import Image
+            with Image.open(image_path) as source: image = source.convert('RGB')
+            with mission.open('rb') as source:
+                routes, frame = parse_route_data(RouteUnpickler(source).load(), self.namespaces, 'earth')
+            self.world_file_var.set(str(world)); self.mission_file_var.set(str(mission))
+            self.routes, self.route_frame = routes, frame
+            self.route_source, self.route_digest = mission.resolve(), self.file_digest(mission)
+            self.route_frame_var.set(frame); self._display_frame = self.map_frame = frame
+            self.image_bounds = self.map_bounds = (px-sx/2,px+sx/2,py-sy/2,py+sy/2)
+            self.map_image = image; self.map_photo = None
+            self.add_event('SERF routes and raw aerial image loaded. Verify orientation and flight altitude reference before execution.')
+        except Exception as exc: messagebox.showerror('SERF setup', str(exc))
 
     def render_command(self,name):
         text=self.command_widgets[name].get('1.0','end').strip()
@@ -947,6 +1018,8 @@ class GroundControlDashboard(tk.Tk):
             if not math.isfinite(wait) or wait<0:raise ValueError('First waypoint wait must be finite and non-negative.')
             command=self.render_command(name)
             if not Path(self.project_dir_var.get()).expanduser().is_dir():raise ValueError('Project directory does not exist.')
+            if name=='Gazebo' and not Path(self.world_file_var.get()).expanduser().is_file():
+                raise ValueError('Select an existing Simulation YAML in Setup.')
         except (ValueError,tk.TclError) as exc:messagebox.showerror('Setup',str(exc));return
         if name=='StartLogging':
             self._last_run_signature=self.latest_run_signature();self.logging_state='Starting';self.active_run=None
