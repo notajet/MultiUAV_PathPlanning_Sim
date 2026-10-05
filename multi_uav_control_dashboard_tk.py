@@ -82,7 +82,7 @@ def launch_dashboard_simulation(project, terrain, config, renderer):
         folder = Path(temporary)
         gui = folder / 'gui.config'
         gui.write_text(OGRE_GUI.replace('<engine>ogre2</engine>', f'<engine>{renderer}</engine>')
-                       .replace('0 -90 90 0 0.65 1.57', '0 -110 210 0 0.65 1.57'))
+                       .replace('0 -90 90 0 0.65 1.57', '0 -180 320 0 0.85 1.57'))
         adapter = folder / 'ign'
         # ros_gz_sim invokes `ruby <resolved ign> ...`, so this must be Ruby,
         # even when called explicitly through the interpreter instead of PATH.
