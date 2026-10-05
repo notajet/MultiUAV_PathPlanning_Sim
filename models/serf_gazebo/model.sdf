@@ -1,0 +1,79 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <model name="serf_gazebo">
+    <static>true</static>
+    <pose>0 0 0 0 0 0</pose>
+
+    <link name="link">
+      <pose>0 0 0 0 0 0</pose>
+      <!--
+        Heightmap PNG is 8-bit grayscale (not 16-bit) because gz-common's ImageHeightmap
+        loader rejects 16-bit PNGs ("Unsupported image format") in this build. Confirmed
+        visual-only for now: none of dartsim, bullet-featherstone, tpe, or classic bullet
+        support heightmap collision (AttachHeightmapShapeFeature) in gz-physics 8.15.0 -
+        this <collision> heightmap will be ignored by the physics engine until a build/
+        engine with heightmap collision support is available, or a mesh-based collision
+        is added alongside it.
+
+        Resolution held at 4097x4097 to avoid a confirmed gz-rendering 8.2.3 Terra shadow
+        mapper crash (Assertion `m_shadowStarts->getNumElements() >= ...' in
+        TerraShadowMapper.cpp:281) - verified heightmap-size-dependent via a 4-test matrix,
+        independent of GPU/shadow settings; 8193 crashes, 4097 is safe.
+
+        Rebuilt from corrected ArcGIS exports (DEM_v4/RGB_v3), which fixed an earlier
+        inside/outside clip inversion bug in the DEM export - the previous DEM's "real"
+        elevation data and the RGB orthophoto's "real" photo data had ~0.005% overlap
+        (almost perfectly complementary regions instead of coincident ones). Verified this
+        time via pixel-index overlap check (no CRS reprojection, to avoid the compound-CRS
+        vertical-datum-shift bug found during diagnosis): 99.983% of DEM-real pixels now
+        fall inside RGB-real territory.
+
+        Heightmap cropped from DEM_v4 to RGB_v3's exact extent via:
+          gdalwarp -te 487575.536 6970072.087 487678.200 6970161.399 -tr <DEM native px size> -r near
+        (no -t_srs/dstSRS - a same-CRS crop only, avoiding the vertical-shift bug). Result:
+        98.96% real terrain, pad down to 1.04% (a single border-touching ring, not scattered
+        interior pad like before). Elevation range 114-139 m (25 m). Connected-component
+        check on this crop found zero isolated spike/noise regions - unlike the previous DEM,
+        DEM_v4 did not require despiking.
+
+        <texture><size> is a single scalar in SDF (sdf::HeightmapTexture::Size() - confirmed,
+        no two-axis option exists); set to 102.667 (the larger of the two dimensions) so the
+        smaller Y axis covers <1 tile (89.309/102.667 = 87.0%) and never wraps/repeats inside
+        the visible terrain.
+
+        Diffuse/normal textures both already <=4096px (4014x3490) straight from the corrected
+        source rasters - no downsampling needed this time.
+      -->
+      <collision name="collision">
+        <geometry>
+          <heightmap>
+            <!-- Terrain-only elevation range (114-139 m); boundary pad reclassified flat at 114 m. Diff => 25 -->
+            <uri>maps/serf_gazebo_v4_103m_4097_3cm.png</uri>
+            <size>102.667 89.309 25.0</size>
+            <pos>0.0 0.0 -12.5</pos>
+          </heightmap>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <heightmap>
+            <use_terrain_paging>false</use_terrain_paging>
+            <texture>
+              <diffuse>materials/textures/serf_gazebo_diffuse_v4_4014.png</diffuse>
+              <normal>materials/textures/serf_gazebo_normal_v4_4014.png</normal>
+              <size>102.667</size>
+            </texture>
+            <uri>maps/serf_gazebo_v4_103m_4097_3cm.png</uri>
+            <size>102.667 89.309 25.0</size>
+            <pos>0.0 0.0 -12.5</pos>
+          </heightmap>
+        </geometry>
+      </visual>
+
+      <self_collide>0</self_collide>
+      <kinematic>0</kinematic>
+      <gravity>1</gravity>
+      <enable_wind>0</enable_wind>
+    </link>
+  </model>
+</sdf>

@@ -1,0 +1,93 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <world name="fireweed_serf">
+    <!--
+      Bare-terrain world for models/fireweed_serf (Juan Sandino's raster bundle, placed
+      following his own INSTALL.md file layout/naming - see models/fireweed_serf/model.config
+      for how this differs from models/serf_gazebo_world's renamed/restructured version of the
+      same source rasters). No trees, no other models, no drones - just this one heightmap.
+
+      Boilerplate (physics/plugins/sun) copied unchanged from worlds/serf_trees.sdf for
+      consistency with this repo's existing world-file conventions. Poses/spawn hardcoded
+      directly in this file's own <include>, matching this repo's existing convention (no
+      separate simulation.yaml-style pose registry exists here - see model.sdf for the
+      elevation-placement result).
+
+      *** <gui><camera_pose> IS REQUIRED HERE - READ BEFORE REMOVING ***
+      A real bug was found and fixed: the GUI Entity Tree listed fireweed_serf and the
+      physics/collision heightfield's debug AABB was correct, but the 3D viewport showed a
+      flat, featureless grid - no terrain, no texture. This was NOT a texture-path,
+      GZ_SIM_RESOURCE_PATH, or use_terrain_paging problem (all checked directly - see
+      model.sdf's own history/comments for a dead-end use_terrain_paging=true->false change
+      that was tried first and did NOT fix it, confirmed by comparing against
+      worlds/serf_trees.sdf, which logs the identical "Ogre2Heightmap... 2^n" warning and
+      "Process took 0 ms" message despite rendering correctly - that warning/message is a red
+      herring present in every 4097x4097 heightmap load in this repo, working or not).
+
+      Root cause: models/fireweed_serf/model.sdf's heightmap <pos> is 0.0 0.0 113.577 (the
+      real minimum elevation, chosen deliberately to preserve Juan's absolute-elevation
+      intent - see model.sdf). No world file in this repo defines a custom GUI camera pose;
+      gz-sim's default starting camera looks at/near world origin (Z~0). serf_gazebo_v3 (the
+      only other SERF terrain confirmed working) sits at <pos> z=0.0, right where the default
+      camera looks - this model sits ~113-124 m above that, entirely outside the default
+      camera's initial view volume. The terrain was always rendering correctly; nothing was
+      pointed at it. Confirmed by adding a temporary headless camera sensor at approximately
+      this <camera_pose> and capturing an actual rendered frame (not just log inspection) -
+      real terrain, texture and shading were visible.
+
+      Fix: this explicit <camera_pose>, aimed at the terrain's real elevation, so the default
+      GUI view shows it immediately on launch instead of empty space near Z=0.
+    -->
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+
+    <gui fullscreen="false">
+      <plugin filename="MinimalScene" name="3D View">
+        <gz-gui>
+          <title>3D View</title>
+          <property type="bool" key="showTitleBar">false</property>
+          <property type="string" key="state">docked</property>
+        </gz-gui>
+        <engine>ogre2</engine>
+        <scene>scene</scene>
+        <ambient_light>0.4 0.4 0.4</ambient_light>
+        <background_color>0.8 0.8 0.8</background_color>
+        <camera_pose>0 -140 190 0 0.55 1.5708</camera_pose>
+      </plugin>
+      <plugin filename="GzSceneManager" name="Scene Manager">
+        <gz-gui><property key="resizable" type="bool">false</property><property key="width" type="double">5</property><property key="height" type="double">5</property><property key="state" type="string">floating</property><property key="showTitleBar" type="bool">false</property></gz-gui>
+      </plugin>
+      <plugin filename="InteractiveViewControl" name="Interactive view control">
+        <gz-gui><property key="resizable" type="bool">false</property><property key="width" type="double">5</property><property key="height" type="double">5</property><property key="state" type="string">floating</property><property key="showTitleBar" type="bool">false</property></gz-gui>
+      </plugin>
+      <plugin filename="CameraTracking" name="Camera Tracking">
+        <gz-gui><property key="resizable" type="bool">false</property><property key="width" type="double">5</property><property key="height" type="double">5</property><property key="state" type="string">floating</property><property key="showTitleBar" type="bool">false</property></gz-gui>
+      </plugin>
+      <plugin filename="WorldControl" name="World control">
+        <gz-gui><title>World control</title><property type="bool" key="showTitleBar">false</property><property type="bool" key="resizable">false</property><property type="double" key="height">72</property><property type="double" key="width">121</property><property type="string" key="state">floating</property><anchors target="3D View"><line own="left" target="left"/><line own="bottom" target="bottom"/></anchors></gz-gui>
+        <play_pause>true</play_pause><step>true</step><start_paused>false</start_paused>
+      </plugin>
+      <plugin filename="WorldStats" name="World stats">
+        <gz-gui><title>World stats</title><property type="bool" key="showTitleBar">false</property><property type="bool" key="resizable">false</property><property type="double" key="height">110</property><property type="double" key="width">290</property><property type="string" key="state">floating</property><anchors target="3D View"><line own="right" target="right"/><line own="bottom" target="bottom"/></anchors></gz-gui>
+        <sim_time>true</sim_time><real_time>true</real_time><real_time_factor>true</real_time_factor><iterations>true</iterations>
+      </plugin>
+    </gui>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 130 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+
+    <include>
+      <uri>model://fireweed_serf</uri><name>fireweed_serf</name><static>true</static>
+    </include>
+  </world>
+</sdf>

@@ -1,0 +1,125 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <model name="fireweed_serf">
+    <static>true</static>
+    <pose>0 0 0 0 0 0</pose>
+
+    <link name="link">
+      <pose>0 0 0 0 0 0</pose>
+      <!--
+        SERF site terrain, raster assets from Juan Sandino (INSTALL.md, uas_gazebo_sim branch
+        ros2Gazebo). Placed at models/fireweed_serf/ using his own file layout/naming (not
+        renamed, unlike models/serf_gazebo_world's restructured version of the SAME source
+        rasters - checksum-verified identical DTM).
+
+        *** ELEVATION-PLACEMENT APPROACH - READ BEFORE CHANGING ***
+        Juan's own INSTALL.md says Gazebo places this raster at real/absolute world-frame
+        elevation (spawn z is absolute: terrain spans 113.577-123.883 m, ground at the origin
+        is 119.478 m) rather than normalising it. That was tried FIRST, literally, exactly as
+        he describes: <uri> pointed directly at maps/serf_dtm_gz_4097.tif (the raw GeoTIFF,
+        untouched). Confirmed by a real headless run against this exact model (not assumed
+        from precedent, though the precedent - models/serf_gazebo_world, byte-identical raster
+        - already predicted this): it fails in this repo's installed gz-sim (8.15.0) with
+
+          [Wrn] [Dem.cc:232] Failed to automatically compute DEM size.
+          [Dbg] [Dem.cc:408] Unable to obtain the georeferenced values for coordinates (0,0)
+
+        gz-common's GDAL-backed DEM loader needs an embedded CRS/geotransform to sample
+        elevation values at runtime; this raster (confirmed via `gdalinfo`) has none - its
+        corner coordinates are bare pixel indices (0,0)-(4097,4097), not real-world
+        coordinates. The heightfield built as an empty/degenerate plane, not real terrain.
+
+        FIX USED (fallback, per plan): <uri> below instead points at
+        maps/serf_dtm_gz_4097.png, an 8-bit grayscale derivative of the same raw .tif
+        (`gdal_translate -ot Byte -scale 113.577 123.883 0 255 -r bilinear`, same 4097x4097
+        pixel dimensions, only bit depth changes - identical technique to
+        models/serf_gazebo_world/model.sdf). This uses gz-common's ImageHeightmap loader
+        instead of the Dem/GDAL loader, sidestepping the georeferencing requirement entirely -
+        confirmed working via a real headless run (no Dem.cc warnings, heightfield constructs
+        correctly) before this was committed.
+
+        UNLIKE serf_gazebo_world (which uses <pos> z=0.0, giving a relative ~0-10.3 m world-
+        frame range): this model sets <pos> z=113.577 - the raster's real minimum elevation -
+        specifically to preserve Juan's absolute-elevation INTENT as closely as this repo's
+        ImageHeightmap workaround allows. This is NOT true absolute placement via embedded
+        georeferencing/spherical_coordinates (gz-sim has no idea these numbers correspond to
+        any real-world CRS) - it is a manual numeric choice that makes world-frame Z read the
+        same as Juan's stated real elevations (terrain 113.577-123.883 m, ground at the origin
+        would read ~119.478 m if sampled at that same pixel, matching his INSTALL.md number),
+        without requiring a working GDAL/DEM code path this repo's gz-sim doesn't support for
+        this raster. If true CRS-anchored absolute placement is ever needed, this raster would
+        need an embedded geotransform (e.g. via `gdal_edit.py` with the real corner
+        coordinates) and a switch back to the Dem/GDAL loader - not done here.
+
+        <size> x/y = 132.0 132.0 m: taken directly from Juan's own model.sdf value (the raw
+        raster has no embedded geotransform to derive this from independently) - same value
+        already used, for the same reason, in models/serf_gazebo_world/model.sdf.
+
+        Single heightmap layer for both collision and visual (this bundle ships one bare-earth
+        DTM raster only, same pattern as models/serf_gazebo_world and
+        models/Mini3_Antarctica).
+
+        *** use_terrain_paging: false - and a SEPARATE camera-pose bug, don't conflate them ***
+        First version of this file used use_terrain_paging=true, copied from
+        models/serf_gazebo_world/model.sdf. When the GUI showed a flat, featureless grid
+        instead of terrain, the `[Wrn] [Ogre2Heightmap.cc:125] Heightmap final sampling
+        should be 2^n...` warning + "Heightmap loaded. Process took 0 ms." looked like the
+        cause and use_terrain_paging was switched to false (matching
+        models/serf_gazebo_v3/model.sdf) as a fix.
+
+        THAT WAS WRONG - caught by testing, not assumed. worlds/serf_trees.sdf (which DOES
+        render correctly, already confirmed) logs the IDENTICAL warning and IDENTICAL
+        "Process took 0 ms" message - it's a red herring present in every 4097x4097 heightmap
+        load in this repo, working or not, unrelated to use_terrain_paging. The real cause was
+        a completely different bug in the WORLD file, not this model.sdf: no world in this
+        repo defined a custom GUI camera pose, gz-sim's default camera looks at/near world
+        Z=0, and this model's absolute-elevation <pos> z=113.577 (see below) sits ~113-124 m
+        above that - entirely outside the default view. The terrain was rendering correctly
+        the whole time; nothing was pointed at it. Fixed in worlds/fireweed_serf.sdf with an
+        explicit <gui><camera_pose> - see that file's own comment for the full writeup and
+        for how this was confirmed with an actual captured rendered frame, not just logs.
+
+        use_terrain_paging is left at false anyway (no evidence either setting causes a
+        problem; false matches the one other convention in this repo actually confirmed
+        working end-to-end) - but it was NOT the fix for the empty-viewport bug, and should
+        not be re-flipped back to true expecting that to matter.
+
+        NOTE: models/serf_gazebo_world/model.sdf still uses use_terrain_paging=true and was
+        only ever headless-tested, never GUI-visually-confirmed - given the above, that
+        specific setting is very unlikely to be the reason if it also renders empty; a
+        missing camera_pose for ITS elevation (pos z=0.0 there, so probably fine) or some
+        other cause would need the same real-frame-capture treatment, not log-reading alone.
+      -->
+      <collision name="collision">
+        <geometry>
+          <heightmap>
+            <uri>maps/serf_dtm_gz_4097.png</uri>
+            <size>132.0 132.0 10.306</size>
+            <pos>0.0 0.0 113.577</pos>
+          </heightmap>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <heightmap>
+            <use_terrain_paging>false</use_terrain_paging>
+            <sampling>1</sampling>
+            <texture>
+              <diffuse>materials/textures/serf_diffuse.png</diffuse>
+              <normal>materials/textures/serf_normal.png</normal>
+              <size>132.0</size>
+            </texture>
+            <uri>maps/serf_dtm_gz_4097.png</uri>
+            <size>132.0 132.0 10.306</size>
+            <pos>0.0 0.0 113.577</pos>
+          </heightmap>
+        </geometry>
+      </visual>
+
+      <self_collide>0</self_collide>
+      <kinematic>0</kinematic>
+      <gravity>1</gravity>
+      <enable_wind>0</enable_wind>
+    </link>
+  </model>
+</sdf>

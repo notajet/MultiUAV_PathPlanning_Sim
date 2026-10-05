@@ -1,0 +1,115 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <model name="serf_gazebo_v2">
+    <static>true</static>
+    <pose>0 0 0 0 0 0</pose>
+
+    <link name="link">
+      <pose>0 0 0 0 0 0</pose>
+      <!--
+        Variant of serf_gazebo that splits visual and collision onto two different
+        source rasters, instead of using DEM for both:
+
+          - <visual>   heightmap = DEM_v4  (real surface incl. canopy - matches what
+                       the RGB_v3 diffuse texture actually shows)
+          - <collision> heightmap = DTM_v4 (bare-earth) - more physically correct
+                       ground for drone landing/collision once heightmap collision is
+                       supported by an installed gz-physics engine (still unsupported
+                       in gz-physics 8.15.0 as of this build - see caveat below).
+
+        The original serf_gazebo model (models/serf_gazebo/, commit d6d09fe) uses
+        DEM_v4 for both visual and collision and is left untouched for comparison.
+
+        DTM_v4 prep (this model only):
+          1. DTM_v4 arrived on its own native pixel grid (0.027 m px, 3804x3310),
+             close in extent to RGB_v3/DEM_v4 but not pixel-aligned. Resampled onto
+             RGB_v3's exact grid via a same-CRS gdalwarp -te/-tr (no -t_srs/dstSRS,
+             since DTM_v4 is already plain EPSG:32756, not compound - so this step
+             carries no vertical-datum-shift risk, unlike DEM_v4's compound source).
+          2. Verified overlap against RGB_v3-real territory on the resampled grid:
+             99.995% of DTM-real pixels fall inside RGB-real, 99.964% of RGB-real is
+             covered by DTM-real - confirms DTM_v4 was clipped with the correct type
+             (same fix as DEM_v4), not the original inverted-clip bug.
+          3. Connected-region check on the resampled pad (value=0): 1 component,
+             touches every border edge - a single boundary ring (1.07% of the frame),
+             not scattered interior pits. No values found outside a plausible
+             bare-earth range (114-124 m).
+          4. Boundary pad (0) reclassified to 114 m (DTM_v4's own measured minimum
+             real value) - not gdal_fillnodata, consistent with the DEM_v4 approach.
+
+        Vertical alignment between the two layers:
+          DEM_v4's measured real-value floor is 114 m; DTM_v4's measured real-value
+          floor is also 114 m (independently measured, not forced to match - the two
+          rasters happen to bottom out at the same physical low point on site). Because
+          both layers now share one link, they need a common vertical anchor instead of
+          each being independently centered (which is what the original serf_gazebo
+          model does via pos.z = -size.z/2 - fine for a single layer, but would
+          misalign two).
+
+          Anchor Z0 = 114 m for both layers, giving pos.z = 0.0 (not -size.z/2) on
+          both heightmap blocks:
+            - DEM (visual):    range 114-139 m -> size.z=25.0, pos.z=0.0
+                                 (val 0 -> world z=0 -> real 114 m;
+                                  val 255 -> world z=25 -> real 139 m)
+            - DTM (collision): range 114-124 m -> size.z=10.0, pos.z=0.0
+                                 (val 0 -> world z=0 -> real 114 m;
+                                  val 255 -> world z=10 -> real 124 m)
+          Result: world z=0 represents real elevation 114 m for BOTH layers, so the
+          bare-earth collision surface (which should sit at or below the canopy-
+          inclusive visual surface everywhere) occupies a consistent, physically
+          truthful subset of the visual layer's vertical space, rather than two
+          independently-centered and unrelated z-ranges.
+
+        Heightmap PNG is 8-bit grayscale (not 16-bit) - gz-common's ImageHeightmap
+        loader rejects 16-bit PNGs in this build. Resolution held at 4097x4097 on
+        both layers to avoid the confirmed gz-rendering 8.2.3 Terra shadow mapper
+        crash at 8193x8193 (see models/serf_gazebo/model.sdf for the full crash
+        writeup - same fix applies here).
+
+        <collision> heightmap collision is still unsupported by every installed
+        gz-physics engine (dartsim, bullet-featherstone, tpe, classic bullet) in
+        gz-physics 8.15.0, same as the original model - this DTM collision layer
+        will be ignored by physics until engine support exists or a mesh-based
+        collision is added.
+
+        Diffuse/normal textures reused unchanged from models/serf_gazebo/ (RGB_v3 /
+        normal map generated from DEM_v4 targeting RGB_v3's extent) - already
+        validated, no regeneration needed; <texture><size> is a single scalar
+        (sdf::HeightmapTexture::Size()), set to 102.667 (RGB_v3's larger extent
+        dimension) for the same reason as the original model: the smaller Y axis
+        then covers 89.309/102.667 = 87.0% of one tile and never wraps.
+      -->
+      <collision name="collision">
+        <geometry>
+          <heightmap>
+            <!-- DTM_v4, bare-earth, resampled onto RGB_v3's grid, pad-fixed at 114 m -->
+            <uri>maps/serf_gazebo_dtm_v4_10m_4097_3cm.png</uri>
+            <size>102.667 89.309 10.0</size>
+            <pos>0.0 0.0 0.0</pos>
+          </heightmap>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <heightmap>
+            <use_terrain_paging>false</use_terrain_paging>
+            <texture>
+              <diffuse>materials/textures/serf_gazebo_diffuse_v4_4014.png</diffuse>
+              <normal>materials/textures/serf_gazebo_normal_v4_4014.png</normal>
+              <size>102.667</size>
+            </texture>
+            <!-- DEM_v4, real surface incl. canopy, same crop as models/serf_gazebo/ -->
+            <uri>maps/serf_gazebo_dem_v4_103m_4097_3cm.png</uri>
+            <size>102.667 89.309 25.0</size>
+            <pos>0.0 0.0 0.0</pos>
+          </heightmap>
+        </geometry>
+      </visual>
+
+      <self_collide>0</self_collide>
+      <kinematic>0</kinematic>
+      <gravity>1</gravity>
+      <enable_wind>0</enable_wind>
+    </link>
+  </model>
+</sdf>

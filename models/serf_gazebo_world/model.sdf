@@ -1,0 +1,100 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <model name="serf_gazebo_world">
+    <static>true</static>
+    <pose>0 0 0 0 0 0</pose>
+
+    <link name="link">
+      <pose>0 0 0 0 0 0</pose>
+      <!--
+        SERF site terrain built from raster assets provided by Juan Sandino, validated in
+        uas_gazebo_sim (models/fireweed_serf, branch ros2Gazebo). Only the three raster files
+        were taken from that project - no SDF/config/world files were copied; this model.sdf
+        and model.config are written fresh, following this repo's own heightmap conventions
+        (see serf_gazebo_v3/model.sdf).
+
+        Single heightmap layer, used for both collision and visual (no separate DEM/DTM split -
+        this bundle ships one bare-earth DTM raster only, unlike serf_gazebo_v2/v3's dual-layer
+        DEM-visual/DTM-collision setup). Same pattern as models/Mini3_Antarctica/model.sdf.
+
+        *** RASTER FORMAT - CHANGED FROM THE ORIGINAL RAW GEOTIFF, READ BEFORE REUSING ***
+        Juan's raw raster (source_rasters/serf_gazebo_world_dtm_4097_raw.tif - the file exactly
+        as received, kept here for provenance only, NOT referenced by this SDF) is a single-
+        band Float32 GeoTIFF with real elevation values (confirmed via `gdalinfo -stats`:
+        Minimum=113.577, Maximum=123.883) but NO embedded CRS/geotransform. His own INSTALL.md
+        describes Gazebo placing this kind of raster at real/absolute world-frame elevation
+        rather than normalising it - but pointing <uri> directly at that raw .tif was tested
+        here first and does NOT work in this repo's installed gz-sim (8.15.0): the console log
+        showed `[Wrn] [Dem.cc:232] Failed to automatically compute DEM size.` followed by
+        `[Dbg] [Dem.cc:408] Unable to obtain the georeferenced values for coordinates (0,0)` -
+        gz-common's GDAL-backed DEM loader requires an embedded geotransform to sample
+        elevation values at runtime, and silently returns nothing without one. Both the
+        collision heightfield and the visual terrain mesh rendered as an empty flat plane as a
+        result (confirmed visually: entity existed in the scene tree, nothing rendered). This
+        is NOT the pre-existing, harmless "heightmap collision not implemented for dartsim"
+        message that all our other heightmap models also log (see serf_gazebo/README.md) - the
+        Dem.cc warnings above are specific to this raw-GeoTIFF path and also broke the visual.
+
+        Fix: <uri> below instead points at maps/serf_gazebo_world_dtm_4097.png, an 8-bit
+        grayscale derivative generated the same way as every other model in this repo
+        (`gdal_translate -ot Byte -scale 113.577 123.883 0 255 -r bilinear`, same 4097x4097
+        resolution, no resampling of pixel dimensions - only bit depth changes). This uses
+        gz-common's ImageHeightmap loader instead of the Dem/GDAL loader, sidestepping the
+        georeferencing requirement entirely - confirmed working (no Dem.cc warnings, terrain
+        renders) via headless parse check before this fix was applied to these files.
+
+        Consequence: this model now follows this repo's own standard convention (like
+        serf_gazebo/_v2/_v3), NOT Juan's absolute-elevation description - pixel value is
+        rescaled linearly across <size> z (10.306 = 123.883 - 113.577, the raster's real
+        elevation range) and offset by <pos> z=0.0, so terrain renders in a roughly 0-10.3 m
+        world-frame Z range, not at the site's real ~113-124 m elevation. If real/absolute
+        elevation placement is ever required (e.g. to match a spherical_coordinates-anchored
+        world), pos.z would need to be set to the real floor value (113.577) instead of 0.0 -
+        not done here since no other model in this repo uses that convention.
+
+        <size> x/y = 132.0 132.0 m: the raw raster carries no embedded geotransform, so this
+        real-world footprint cannot be derived from the file itself - taken directly from
+        Juan's own model.sdf (models/fireweed_serf/model.sdf, ros2Gazebo branch), the only
+        place this value is recorded, since he originally produced this crop. Not re-derived
+        or guessed independently.
+
+        use_terrain_paging=true + sampling=1 (visual) deliberately matches Juan's own model.sdf
+        for this raster/texture pair, rather than this repo's usual use_terrain_paging=false
+        (see serf_gazebo_v3) - kept even after the uri/format fix above since it is still the
+        only setting actually validated (by him) against an 8192x8192 texture at this real
+        size; our own use_terrain_paging=false convention was only validated against our
+        smaller 102.667x89.309 m / 4014 px texture setup.
+      -->
+      <collision name="collision">
+        <geometry>
+          <heightmap>
+            <uri>maps/serf_gazebo_world_dtm_4097.png</uri>
+            <size>132.0 132.0 10.306</size>
+            <pos>0.0 0.0 0.0</pos>
+          </heightmap>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <heightmap>
+            <use_terrain_paging>true</use_terrain_paging>
+            <sampling>1</sampling>
+            <texture>
+              <diffuse>materials/textures/serf_gazebo_world_diffuse_8192.png</diffuse>
+              <normal>materials/textures/serf_gazebo_world_normal_8192.png</normal>
+              <size>132.0</size>
+            </texture>
+            <uri>maps/serf_gazebo_world_dtm_4097.png</uri>
+            <size>132.0 132.0 10.306</size>
+            <pos>0.0 0.0 0.0</pos>
+          </heightmap>
+        </geometry>
+      </visual>
+
+      <self_collide>0</self_collide>
+      <kinematic>0</kinematic>
+      <gravity>1</gravity>
+      <enable_wind>0</enable_wind>
+    </link>
+  </model>
+</sdf>
