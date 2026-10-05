@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Taj Foley — EGH490 Multi-UAV Ground Control Dashboard, V9.1 · MultiUAV SERF integration.
 
-Run from the project directory after sourcing ROS Humble and Aerostack2:
+Run directly from the project directory (ROS is sourced automatically):
     python3 -X faulthandler multi_uav_control_dashboard_tk.py
 
 The expandable UI, command templates, map and telemetry behaviour are retained.
@@ -34,6 +34,75 @@ import sys
 import pickle
 import hashlib
 import xml.etree.ElementTree as ET
+import tempfile
+import shutil
+
+
+def bootstrap_ros():
+    """Source installed ROS once; never execute the experimental repo setup scripts."""
+    if os.environ.get('MULTIUAV_ROS_READY') == '1':
+        return
+    ros = Path('/opt/ros/humble/setup.bash')
+    setup = Path(os.environ.get('SERF_AS2_SETUP', '/opt/ros/humble/share/aerostack2/local_setup.bash'))
+    if not ros.is_file() or not setup.is_file():
+        print('ROS/Aerostack2 setup unavailable; dashboard preview only.', flush=True)
+        return
+    command = ('set -e\nsource "$1"\nsource "$2"\n'
+               'export MULTIUAV_ROS_READY=1\nexec /usr/bin/python3 "$3" "${@:4}"')
+    os.execv('/bin/bash', ['bash', '-c', command, 'dashboard', str(ros), str(setup),
+                          str(Path(__file__).resolve()), *sys.argv[1:]])
+
+
+def launch_dashboard_simulation(project, terrain, config, renderer):
+    """Keep AS2 spawning/bridges, enforcing the same renderer as the GUI."""
+    import yaml
+    if renderer not in ('ogre', 'ogre2'):
+        raise ValueError('Renderer must be ogre or ogre2')
+    project, terrain, config = map(lambda p: Path(p).expanduser().resolve(), (project, terrain, config))
+    with config.open() as stream:
+        simulation = yaml.safe_load(stream)
+    world_name = simulation.get('world_name', '')
+    world = terrain / 'worlds' / (world_name + '.sdf')
+    if not world.is_file():
+        raise FileNotFoundError(f'World not found: {world}. Select the terrain repository containing this world.')
+    from ament_index_python.packages import get_package_share_directory
+    assets = Path(get_package_share_directory('as2_gazebo_assets'))
+    env = os.environ.copy()
+    resources = [terrain / 'models', terrain / 'worlds', assets / 'models', assets / 'worlds']
+    for name in ('GZ_SIM_RESOURCE_PATH', 'IGN_GAZEBO_RESOURCE_PATH'):
+        env[name] = os.pathsep.join(map(str, resources))
+    env['LIBGL_ALWAYS_SOFTWARE'] = '1'
+    real_ign = shutil.which('ign')
+    if not real_ign:
+        raise RuntimeError('Ignition Gazebo executable not found in the ROS environment.')
+    # The AS2 launch owns model generation, creation and bridges. A private,
+    # temporary CLI adapter adds the renderer flag to its Gazebo invocation.
+    # Nothing in /opt, the repo setup scripts, models or textures is modified.
+    with tempfile.TemporaryDirectory(prefix='multi-uav-gazebo-') as temporary:
+        folder = Path(temporary)
+        gui = folder / 'gui.config'
+        gui.write_text(OGRE_GUI.replace('<engine>ogre2</engine>', f'<engine>{renderer}</engine>')
+                       .replace('0 -90 90 0 0.65 1.57', '0 -110 210 0 0.65 1.57'))
+        adapter = folder / 'ign'
+        adapter.write_text('#!/bin/bash\nif [ "$1" = gazebo ]; then\n'
+                           '  shift\n  echo "[Dashboard] Gazebo renderer: ' + renderer + '" >&2\n'
+                           '  exec ' + shlex.quote(real_ign) + ' gazebo "$@" --render-engine ' + renderer + '\n'
+                           'fi\nexec ' + shlex.quote(real_ign) + ' "$@"\n')
+        adapter.chmod(0o700)
+        env['PATH'] = str(folder) + os.pathsep + env.get('PATH', '')
+        print(f'[Dashboard] World: {world}\n[Dashboard] Resources: {env["GZ_SIM_RESOURCE_PATH"]}', flush=True)
+        process = subprocess.Popen(['ros2', 'launch', 'as2_gazebo_assets', 'launch_simulation.py',
+                                    f'simulation_config_file:={config}', f'gui_config_file:={gui}'],
+                                   cwd=project, env=env)
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait()
+            return 130
 
 OGRE_GUI = '''<gui>
   <plugin filename="MinimalScene" name="3D View">
@@ -499,7 +568,7 @@ class GroundControlDashboard(tk.Tk):
         project = Path(os.environ.get('UAV_PROJECT_DIR', str(Path(__file__).resolve().parent))).expanduser()
         generated = project / 'serf/dipraj'
         self.world_file_var = tk.StringVar(value=str(generated / 'aerostack_examples/02_examples_gazebo_project/project_gazebo/config/world_swarm.yaml'))
-        self.terrain_dir_var = tk.StringVar(value=str(generated))
+        self.terrain_dir_var = tk.StringVar(value=str(project))
         self.ros_setup_var = tk.StringVar(value=os.environ.get('SERF_AS2_SETUP', '/opt/ros/humble/share/aerostack2/local_setup.bash'))
         self.renderer_var = tk.StringVar(value=os.environ.get('SERF_RENDERER', 'ogre'))
         self.project_dir_var = tk.StringVar(value=str(project))
@@ -817,6 +886,7 @@ class GroundControlDashboard(tk.Tk):
         gazebo = project / 'serf/dipraj/aerostack_examples/02_examples_gazebo_project/project_gazebo'
         paths = {
             'AS2_SETUP': str(Path(self.ros_setup_var.get()).expanduser()),
+            'DASHBOARD_FILE': str(Path(__file__).resolve()),
             'RENDERER': self.renderer_var.get(),
             'NAMESPACE_CSV': ','.join(self.namespaces),
             'PROJECT_DIR': str(project),
@@ -841,13 +911,13 @@ class GroundControlDashboard(tk.Tk):
 
     def default_commands(self):
         base = ('set -e\nsource /opt/ros/humble/setup.bash\nsource {AS2_SETUP}\n'
-                'cd {SERF_DIR}\nsource aerostack_examples/02_examples_gazebo_project/project_gazebo/setup_serf_env.bash\n')
+                'export GZ_SIM_RESOURCE_PATH={TERRAIN_DIR}/models:{TERRAIN_DIR}/worlds:/opt/ros/humble/share/as2_gazebo_assets/models:/opt/ros/humble/share/as2_gazebo_assets/worlds\n'
+                'export IGN_GAZEBO_RESOURCE_PATH="$GZ_SIM_RESOURCE_PATH"\n'
+                'cd {SERF_DIR}\n')
         executor = 'python3 deckga_quicknav_ros2/deckga_serf_execute.py --deckga_pkl {MISSION_FILE} --namespaces {NAMESPACE_CSV} --clamp_xy '
-        gazebo = (base + 'export LIBGL_ALWAYS_SOFTWARE=1\n'
-                  'gui_config=$(mktemp /tmp/serf-gui.XXXXXX.config)\n'
-                  'trap \'rm -f "$gui_config"\' EXIT\n'
-                  "cat > \"$gui_config\" <<'SERF_GUI'\n" + OGRE_GUI.replace('<engine>ogre2</engine>', '<engine>{RENDERER}</engine>').replace('0 -90 90 0 0.65 1.57','0 -110 210 0 0.65 1.57') + '\nSERF_GUI\n'
-                  'ros2 launch as2_gazebo_assets launch_simulation.py simulation_config_file:={WORLD_SWARM_FILE} gui_config_file:="$gui_config"')
+        gazebo = ('set -e\nsource /opt/ros/humble/setup.bash\nsource {AS2_SETUP}\n'
+                  'exec /usr/bin/python3 {DASHBOARD_FILE} --dashboard-simulation '
+                  '{PROJECT_DIR} {TERRAIN_DIR} {WORLD_SWARM_FILE} {RENDERER}')
         return {
             'Planner': base + 'python3 {TOOLS_FILE} prepare --root {SERF_DIR}\n'
                 'python3 DECK_GA.py --points_pkl data/points/points_serf_demo.pkl --num_uavs 3 --start_points="-15.2,-8.58,123.22;-11.2,-8.58,123.0;-13.2,-6.08,122.96" --out_pkl deckga_ros2/data/deckga_output_serf_demo.pkl --no_plot\n'
@@ -879,10 +949,26 @@ class GroundControlDashboard(tk.Tk):
         try:
             generated = Path(self.project_dir_var.get()).expanduser() / 'serf/dipraj'
             terrain = Path(self.terrain_dir_var.get()).expanduser()
-            world = generated / 'aerostack_examples/02_examples_gazebo_project/project_gazebo/config/world_swarm.yaml'
+            world = Path(self.world_file_var.get()).expanduser()
             mission = Path(self.mission_file_var.get()).expanduser()
-            model = terrain / 'models/fireweed_serf'
-            image_path = model / 'materials/textures/serf_diffuse.png'
+            import yaml
+            with world.open() as stream:
+                world_name = yaml.safe_load(stream)['world_name']
+            world_sdf = terrain / 'worlds' / (world_name + '.sdf')
+            model = None
+            for include in ET.parse(world_sdf).findall('.//include'):
+                uri = include.findtext('uri', '')
+                if uri.startswith('model://'):
+                    candidate = terrain / 'models' / uri[len('model://'):]
+                    if (candidate / 'model.sdf').is_file() and ET.parse(candidate / 'model.sdf').find('.//visual/geometry/heightmap') is not None:
+                        model = candidate
+                        break
+            if model is None:
+                raise ValueError(f'No terrain heightmap model found in {world_sdf}')
+            heightmap = ET.parse(model / 'model.sdf').find('.//visual/geometry/heightmap')
+            diffuse = heightmap.findtext('texture/diffuse', '')
+            image_path = (terrain / 'models' / diffuse[len('model://'):]
+                          if diffuse.startswith('model://') else model / diffuse)
             for path in (world, model / 'model.sdf', image_path):
                 if not path.is_file(): raise ValueError(f'Missing asset: {path}\nRun Plan routes first or check the repository paths.')
             heightmap = ET.parse(model / 'model.sdf').find('.//visual/geometry/heightmap')
@@ -1444,8 +1530,12 @@ if __name__ == '__main__':
     import sys
     import faulthandler
     faulthandler.enable(all_threads=True)
-    if len(sys.argv) > 1 and sys.argv[1] == '--ros-telemetry-worker':
+    if len(sys.argv) > 1 and sys.argv[1] == '--dashboard-simulation':
+        sys.exit(launch_dashboard_simulation(*sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == '--ros-telemetry-worker':
         run_ros_worker()
     else:
+        bootstrap_ros()
         app = GroundControlDashboard()
         app.mainloop()
+
