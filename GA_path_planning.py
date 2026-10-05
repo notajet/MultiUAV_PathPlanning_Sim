@@ -1,11 +1,11 @@
 import numpy as np
 
 # GA Path Planning function (your original code)
-def ga_3d_pathplanning(xyz):
+def ga_3d_pathplanning(xyz, num_iterations=100000):
     # Initialize the variables
     N = xyz.shape[0]  # Number of points
     popSize = 8       # Population size
-    numIter = int(1e5)  # Number of iterations
+    numIter = int(num_iterations)  # Number of iterations
 
     # Generate distance matrix in 3D
     a = np.meshgrid(np.arange(N), np.arange(N))

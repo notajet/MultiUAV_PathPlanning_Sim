@@ -51,6 +51,8 @@ else
   simulation_config="config/world.yaml"
 fi
 
+simulation_config="${AS2_SIMULATION_CONFIG:-$simulation_config}"
+
 # If no drone namespaces are provided, get them from the world description config file
 if [ -z "$drones_namespace_comma" ]; then
   drones_namespace_comma=$(python3 utils/get_drones.py -p ${simulation_config} --sep ',')

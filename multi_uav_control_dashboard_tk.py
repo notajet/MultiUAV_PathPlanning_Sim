@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Taj Foley — EGH490 Multi-UAV Ground Control Dashboard, V8.2 SERF setup.
+"""Taj Foley — EGH490 Multi-UAV Ground Control Dashboard, V9.1 · MultiUAV SERF integration.
 
 Run from the project directory after sourcing ROS Humble and Aerostack2:
     python3 -X faulthandler multi_uav_control_dashboard_tk.py
 
-The expandable UI, command templates, map and tealemetry behaviour are retained.
+The expandable UI, command templates, map and telemetry behaviour are retained.
 ROS runs in a separate process; callbacks never access Tk widgets.
 Mission pickle preview accepts explicit coordinate routes, not arbitrary schemas.
 """
@@ -37,7 +37,7 @@ import xml.etree.ElementTree as ET
 
 OGRE_GUI = '''<gui>
   <plugin filename="MinimalScene" name="3D View">
-    <engine>ogre</engine><scene>scene</scene>
+    <engine>ogre2</engine><scene>scene</scene>
     <ambient_light>0.4 0.4 0.4</ambient_light>
     <background_color>0.8 0.8 0.8</background_color>
     <camera_pose>0 -90 90 0 0.65 1.57</camera_pose>
@@ -48,115 +48,7 @@ OGRE_GUI = '''<gui>
   <plugin filename="EntityTree" name="Entity tree"/>
 </gui>'''
 
-DEFAULT_COMMANDS = {'Clean': "pkill -INT -f '[s]eparation_monitor.py' || true\n"
-          "pkill -INT -f '[i]gn gazebo' || true\n"
-          "pkill -INT -f '[g]zserver' || true\n"
-          "pkill -INT -f '[g]zclient' || true\n"
-          "pkill -INT -f '[p]x4' || true\n"
-          "pkill -INT -f '[r]viz2' || true\n"
-          "pkill -INT -f '[p]arameter_bridge' || true\n"
-          "pkill -INT -f '[r]os_gz_bridge' || true\n"
-          'sleep 3\n'
-          "pkill -TERM -f '[s]eparation_monitor.py' || true\n"
-          "pkill -TERM -f '[i]gn gazebo' || true\n"
-          "pkill -TERM -f '[g]zserver' || true\n"
-          "pkill -TERM -f '[g]zclient' || true\n"
-          "pkill -TERM -f '[p]x4' || true\n"
-          "pkill -TERM -f '[r]viz2' || true\n"
-          "pkill -TERM -f '[p]arameter_bridge' || true\n"
-          "pkill -TERM -f '[r]os_gz_bridge' || true\n"
-          "echo 'Old Gazebo, ROS, PX4, RViz, separation monitor processes signalled. Restart the "
-          "VM if stale DDS resources persist.'",
- 'Gazebo': 'cd {PROJECT_DIR}\n'
-           'export LIBGL_ALWAYS_SOFTWARE=1\n'
-           'source /opt/ros/humble/setup.bash\n'
-           'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
-           'ros2 launch as2_gazebo_assets launch_simulation.py \\\n'
-           '  simulation_config_file:={WORLD_SWARM_FILE}',
- 'Aerostack2': 'source /opt/ros/humble/setup.bash\n'
-               'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
-               'cd {PROJECT_GAZEBO_DIR}\n'
-               'script -q -e -f -c "./launch_as2.bash -m" /dev/null',
- 'GroundStation': 'export LIBGL_ALWAYS_SOFTWARE=1\n'
-                  'source /opt/ros/humble/setup.bash\n'
-                  'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
-                  'cd {PROJECT_GAZEBO_DIR}\n'
-                  'script -q -e -f -c "./launch_ground_station.bash -m -t -v" /dev/null',
- 'Planner': 'source /opt/ros/humble/setup.bash\ncd {PROJECT_DIR}\npython3 "DECK_GA & QuickNav.py"',
- 'StartLogging': 'set -e\n'
-                 'source /opt/ros/humble/setup.bash\n'
-                 'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
-                 'cd {PROJECT_DIR}\n'
-                 '\n'
-                 '# Create the run folder\n'
-                 './scripts/create_run_folder.sh {RUN_LABEL}\n'
-                 '\n'
-                 '# Start existing UAV pose logging\n'
-                 './scripts/start_pose_logging.sh\n'
-                 '\n'
-                 '# Get the run folder created above\n'
-                 'RUN_ID=$(cat runs/latest_run.txt)\n'
-                 '\n'
-                 '# Build UAV namespaces dynamically\n'
-                 'NAMESPACES="{NAMESPACES}"\n'
-                 '\n'
-                 'echo "Starting separation monitor for:$NAMESPACES"\n'
-                 'echo "Warning distance: {SEPARATION_WARNING} m"\n'
-                 'echo "Critical distance: {SEPARATION_CRITICAL} m"\n'
-                 'echo "Separation output: runs/$RUN_ID"\n'
-                 '\n'
-                 '# Start separation monitor in background\n'
-                 'python3 scripts/separation_monitor.py \\\n'
-                 '  --namespaces $NAMESPACES \\\n'
-                 '  --warning {SEPARATION_WARNING} \\\n'
-                 '  --critical {SEPARATION_CRITICAL} \\\n'
-                 '  --output_dir "runs/$RUN_ID" \\\n'
-                 '  > "runs/$RUN_ID/separation_monitor.log" 2>&1 &\n'
-                 '\n'
-                 'SEPARATION_PID=$!\n'
-                 'echo "$SEPARATION_PID" > "runs/$RUN_ID/separation_monitor.pid"\n'
-                 '\n'
-                 'echo "Separation monitor PID: $SEPARATION_PID"\n'
-                 'echo "Pose and separation logging started."',
- 'Mission': 'source /opt/ros/humble/setup.bash\n'
-            'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
-            'cd {PROJECT_DIR}\n'
-            'python3 deckga_quicknav_ros2/deckga_as2_execute.py \\\n'
-            '  --deckga_pkl {MISSION_FILE} \\\n'
-            '  --first_wp_wait {FIRST_WP_WAIT} \\\n'
-            '  --ensure_reach \\\n'
-            '  --verbose',
- 'StopLogging': 'set -e\n'
-                'cd {PROJECT_DIR}\n'
-                '\n'
-                'RUN_ID=$(cat runs/latest_run.txt)\n'
-                '\n'
-                '# Stop separation monitor\n'
-                'if [ -f "runs/$RUN_ID/separation_monitor.pid" ]; then\n'
-                '  SEPARATION_PID=$(cat "runs/$RUN_ID/separation_monitor.pid")\n'
-                '\n'
-                '  if kill -0 "$SEPARATION_PID" 2>/dev/null; then\n'
-                '    echo "Stopping separation monitor PID $SEPARATION_PID"\n'
-                '    kill -INT "$SEPARATION_PID"\n'
-                '    sleep 1\n'
-                '  fi\n'
-                '\n'
-                '  rm -f "runs/$RUN_ID/separation_monitor.pid"\n'
-                'fi\n'
-                '\n'
-                '# Stop existing pose logging\n'
-                './scripts/stop_pose_logging.sh\n'
-                '\n'
-                'echo "Pose and separation logging stopped."',
- 'Analysis': 'cd {PROJECT_DIR}\n'
-             'if [ -f scripts/analyse_run.py ]; then\n'
-             '  python3 scripts/analyse_run.py\n'
-             'elif [ -f analyse_run.py ]; then\n'
-             '  python3 analyse_run.py\n'
-             'else\n'
-             "  echo 'Analysis script not found in the project root or scripts directory.'\n"
-             '  exit 1\n'
-             'fi'}
+DEFAULT_COMMANDS = {}
 
 @dataclass
 class ManagedProcess:
@@ -520,6 +412,9 @@ def parse_route_data(data, namespaces, frame=''):
     """Accept explicit coordinate routes only. Never guess permutation semantics."""
     if not isinstance(data, dict):
         raise ValueError('Expected a dictionary containing routes or paths.')
+    if 'quicknav_paths' in data:
+        from scripts.serf_dashboard_tools import preview_routes
+        data = {'routes': preview_routes(data), 'frame_id': 'earth'}
     frame = data.get('frame_id', frame)
     if not isinstance(frame, str) or not frame.strip():
         raise ValueError('Set the route coordinate frame in Setup first.')
@@ -570,8 +465,8 @@ class GroundControlDashboard(tk.Tk):
 
     STEPS = [('Gazebo', '1  Gazebo'), ('Aerostack2', '2  Aerostack2'),
              ('GroundStation', '3  RViz / ground station'), ('Planner', '4  Plan routes'),
-             ('StartLogging', '5  Start logging'), ('Mission', '6  Run mission'),
-             ('StopLogging', '7  Stop logging'), ('Analysis', '8  Analyse run')]
+             ('Markers', '5  RViz routes'), ('DryRun', '6  Check mission'), ('Mission', '7  Run + record'),
+             ('Analysis', '8  Analyse run')]
 
     def __init__(self):
         super().__init__()
@@ -601,12 +496,14 @@ class GroundControlDashboard(tk.Tk):
         self._pixel_vehicles = {}
         self._map_transform = None
         self._closing_worker = None
-        project = Path(os.environ.get('UAV_PROJECT_DIR', str(Path.home() / 'Documents/GitHub/MultiUAV_PathPlanning_Sim'))).expanduser()
-        generated = project / 'serf/generated'
-        self.world_file_var = tk.StringVar(value=os.environ.get('AS2_SIMULATION_CONFIG', str(generated / 'world_serf.yaml' if (generated / 'world_serf.yaml').is_file() else project / 'aerostack_examples/02_examples_gazebo_project/project_gazebo/config/world_swarm.yaml')))
-        self.terrain_dir_var = tk.StringVar(value=os.environ.get('SERF_TERRAIN_REPO', str(project.parent / 'QCR_Multi-UAV_3D-SERF_Gazebo_ROS2')))
+        project = Path(os.environ.get('UAV_PROJECT_DIR', str(Path(__file__).resolve().parent))).expanduser()
+        generated = project / 'serf/dipraj'
+        self.world_file_var = tk.StringVar(value=str(generated / 'aerostack_examples/02_examples_gazebo_project/project_gazebo/config/world_swarm.yaml'))
+        self.terrain_dir_var = tk.StringVar(value=str(generated))
+        self.ros_setup_var = tk.StringVar(value=os.environ.get('SERF_AS2_SETUP', '/opt/ros/humble/share/aerostack2/local_setup.bash'))
+        self.renderer_var = tk.StringVar(value=os.environ.get('SERF_RENDERER', 'ogre'))
         self.project_dir_var = tk.StringVar(value=str(project))
-        self.mission_file_var = tk.StringVar(value=str(generated / 'mission.pkl' if (generated / 'mission.pkl').is_file() else project / 'deckga_quicknav_output.pkl'))
+        self.mission_file_var = tk.StringVar(value=str(project / 'serf/dipraj/deckga_quicknav_ros2/data/deckga_quicknav_output_serf_demo.pkl'))
         self.run_id_var = tk.StringVar(value='No run created')
         self.run_label_var = tk.StringVar(value='baseline')
         self.first_wp_wait_var = tk.DoubleVar(value=4.0)
@@ -619,7 +516,7 @@ class GroundControlDashboard(tk.Tk):
         self._build_ui()
         self.after(50, self.process_log_queue)
         self.protocol('WM_DELETE_WINDOW', self.on_close)
-        self.title('Multi-UAV Ground Control • V8.2')
+        self.title('Multi-UAV Ground Control • V9.1 · SERF integration')
         self.geometry(f'{min(1440, self.winfo_screenwidth()-60)}x{min(920, self.winfo_screenheight()-100)}')
         self.minsize(980, 650)
         self.after(100, self.refresh_gcs)
@@ -680,19 +577,23 @@ class GroundControlDashboard(tk.Tk):
         self.names_entry = ttk.Entry(project, textvariable=self.names_var)
         self.names_entry.grid(row=2, column=1, sticky='ew', padx=4)
         ttk.Button(project, text='Apply fleet', command=self.apply_fleet).grid(row=2, column=2)
-        ttk.Label(project, text='Fleet names drive telemetry and separation. Simulator vehicles come from world_swarm.yaml; pose logging uses your existing script.', wraplength=850).grid(row=3, column=0, columnspan=3, sticky='w', pady=5)
+        ttk.Label(project, text='Fleet names drive telemetry and separation. Simulator vehicles come from world_swarm.yaml; mission CSVs are written by the SERF executor on exit.', wraplength=850).grid(row=3, column=0, columnspan=3, sticky='w', pady=5)
         row = ttk.Frame(project); row.grid(row=4, column=0, columnspan=3, sticky='w')
         ttk.Button(row, text='ROS topic settings', command=self.edit_topics).pack(side='left')
         ttk.Button(row, text='Export requirements.txt', command=self.export_requirements).pack(side='left', padx=8)
         self._entry_row(project, 'Simulation YAML', self.world_file_var, self.browse_world, 5)
         self._entry_row(project, 'QCR terrain repository', self.terrain_dir_var, self.browse_terrain, 6)
+        self._entry_row(project, 'Aerostack2 setup.bash', self.ros_setup_var, self.browse_ros_setup, 8)
+        ttk.Label(project, text='Gazebo renderer').grid(row=9, column=0, sticky='w')
+        ttk.Combobox(project, textvariable=self.renderer_var, values=['ogre', 'ogre2'], state='readonly').grid(row=9, column=1, sticky='w')
+        ttk.Label(project, text='Restart through run_serf_dashboard.sh after changing the ROS workspace; telemetry inherits the launch environment.').grid(row=10, column=0, columnspan=3, sticky='w')
         ttk.Button(project, text='Load SERF setup and aerial map', command=self.load_serf_setup).grid(row=7, column=1, sticky='w', pady=6)
         run = ttk.LabelFrame(frame, text='Mission and logging', padding=10); run.pack(fill='x', pady=8)
         ttk.Label(run, text='Run label').grid(row=0, column=0, sticky='w')
         ttk.Entry(run, textvariable=self.run_label_var, width=30).grid(row=0, column=1, sticky='w', padx=5)
         ttk.Label(run, text='Actual run folder').grid(row=1, column=0, sticky='w', pady=8)
         ttk.Entry(run, textvariable=self.run_id_var, state='readonly', width=65).grid(row=1, column=1, columnspan=3, sticky='ew', padx=5)
-        self._spin_row(run, 'First waypoint wait (s)', self.first_wp_wait_var, 0, 60, 2, 0, .5)
+
         self._spin_row(run, 'Warning separation (m)', self.separation_warning_var, 0, 100, 3, 0, .5)
         self._spin_row(run, 'Critical separation (m)', self.separation_critical_var, 0, 100, 3, 2, .5)
         ttk.Label(run, text='Wind, payload and waypoint noise are not applied by this dashboard. Configure them in the simulator/planner.', wraplength=850).grid(row=4, column=0, columnspan=4, sticky='w', pady=10)
@@ -703,8 +604,8 @@ class GroundControlDashboard(tk.Tk):
         for i, (label, callback) in enumerate([('Load mission routes', self.load_mission_routes), ('Load route JSON', self.load_routes),
                     ('Map image', self.load_map), ('Calibrate image bounds', self.edit_bounds), ('Remove image', self.remove_image)]):
             ttk.Button(maps, text=label, command=callback).grid(row=1+i//3, column=i%3, sticky='ew', padx=3, pady=5)
-        ttk.Label(maps, text='Mission route import accepts explicit Nx3 coordinates under routes/paths. Other DECK-GA pickle structures require an adapter; no route order is guessed. Images must be aligned to +X right and +Y up.', wraplength=850).grid(row=3, column=0, columnspan=3, sticky='w', pady=8)
-        ttk.Button(frame, text='Clean old simulation processes', command=lambda: self.start_command('Clean')).pack(anchor='w', pady=8)
+        ttk.Label(maps, text='QuickNav preview uses executor defaults: auto offset, XY clamp ±60 m, Z clamp 0–300 m. Edited execution transforms require a matching preview. Demo points are not surveyed KML targets.', wraplength=850).grid(row=3, column=0, columnspan=3, sticky='w', pady=8)
+        ttk.Button(frame, text='Session cleanup guidance', command=lambda: self.start_command('Clean')).pack(anchor='w', pady=8)
         return outer
 
     def build_gcs(self, parent):
@@ -878,7 +779,7 @@ class GroundControlDashboard(tk.Tk):
         if not names or len(names)>20 or len(names)!=len(set(names)) or any(not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*',n) for n in names):
             messagebox.showerror('Fleet','Enter 1–20 unique valid namespaces, separated by commas.');return False
         if names==self.namespaces:return True
-        if (self.telemetry and self.telemetry.is_alive()) or self.process_manager.is_running('Mission') or self.logging_state not in ('Not started','Stopped'):
+        if (self.telemetry and self.telemetry.is_alive()) or self.process_manager.is_running('Mission') :
             messagebox.showinfo('Fleet','Disconnect telemetry and stop the mission/logging before changing the fleet.');return False
         self.namespaces=names;self.selector.configure(values=names)
         self.selected.set(names[0]);self.samples.clear();self.clear_trails();self.routes.clear();self.route_source=None
@@ -913,9 +814,14 @@ class GroundControlDashboard(tk.Tk):
     def context(self):
         """Resolve command values once; quote user-controlled paths for Bash."""
         project = Path(self.project_dir_var.get()).expanduser()
-        gazebo = project / 'aerostack_examples/02_examples_gazebo_project/project_gazebo'
+        gazebo = project / 'serf/dipraj/aerostack_examples/02_examples_gazebo_project/project_gazebo'
         paths = {
+            'AS2_SETUP': str(Path(self.ros_setup_var.get()).expanduser()),
+            'RENDERER': self.renderer_var.get(),
+            'NAMESPACE_CSV': ','.join(self.namespaces),
             'PROJECT_DIR': str(project),
+            'SERF_DIR': str(project / 'serf/dipraj'),
+            'TOOLS_FILE': str(project / 'scripts/serf_dashboard_tools.py'),
             'PROJECT_GAZEBO_DIR': str(gazebo),
             'WORLD_SWARM_FILE': str(Path(self.world_file_var.get()).expanduser()),
             'TERRAIN_DIR': str(Path(self.terrain_dir_var.get()).expanduser()),
@@ -934,21 +840,31 @@ class GroundControlDashboard(tk.Tk):
         return context
 
     def default_commands(self):
-        """Return a fresh copy of the editable workflow commands."""
-        commands = DEFAULT_COMMANDS.copy()
-        commands['Gazebo'] = ('set -e\ncd {PROJECT_DIR}\n'
-            'export LIBGL_ALWAYS_SOFTWARE=1\n'
-            'source /opt/ros/humble/setup.bash\n'
-            'source /opt/ros/humble/share/aerostack2/local_setup.bash\n'
-            'terrain_dir={TERRAIN_DIR}\nworld_file={WORLD_SWARM_FILE}\n'
-            'export IGN_GAZEBO_RESOURCE_PATH="$(dirname "$world_file"):$terrain_dir/models:${IGN_GAZEBO_RESOURCE_PATH:-}"\n'
-            'export GZ_SIM_RESOURCE_PATH="$(dirname "$world_file"):$terrain_dir/models:${GZ_SIM_RESOURCE_PATH:-}"\n'
-            'gui_config=$(mktemp /tmp/serf-gui.XXXXXX.config)\n'
-            'trap \'rm -f "$gui_config"\' EXIT\n'
-            'cat > "$gui_config" <<\'SERF_GUI\'\n' + OGRE_GUI + '\nSERF_GUI\n'
-            'ros2 launch as2_gazebo_assets launch_simulation.py '
-            'simulation_config_file:="$world_file" gui_config_file:="$gui_config"')
-        return commands
+        base = ('set -e\nsource /opt/ros/humble/setup.bash\nsource {AS2_SETUP}\n'
+                'cd {SERF_DIR}\nsource aerostack_examples/02_examples_gazebo_project/project_gazebo/setup_serf_env.bash\n')
+        executor = 'python3 deckga_quicknav_ros2/deckga_serf_execute.py --deckga_pkl {MISSION_FILE} --namespaces {NAMESPACE_CSV} --clamp_xy '
+        gazebo = (base + 'export LIBGL_ALWAYS_SOFTWARE=1\n'
+                  'gui_config=$(mktemp /tmp/serf-gui.XXXXXX.config)\n'
+                  'trap \'rm -f "$gui_config"\' EXIT\n'
+                  "cat > \"$gui_config\" <<'SERF_GUI'\n" + OGRE_GUI.replace('<engine>ogre2</engine>', '<engine>{RENDERER}</engine>').replace('0 -90 90 0 0.65 1.57','0 -110 210 0 0.65 1.57') + '\nSERF_GUI\n'
+                  'ros2 launch as2_gazebo_assets launch_simulation.py simulation_config_file:={WORLD_SWARM_FILE} gui_config_file:="$gui_config"')
+        return {
+            'Planner': base + 'python3 {TOOLS_FILE} prepare --root {SERF_DIR}\n'
+                'python3 DECK_GA.py --points_pkl data/points/points_serf_demo.pkl --num_uavs 3 --start_points="-15.2,-8.58,123.22;-11.2,-8.58,123.0;-13.2,-6.08,122.96" --out_pkl deckga_ros2/data/deckga_output_serf_demo.pkl --no_plot\n'
+                'python3 DECKGA_QuickNav.py --deckga_pkl deckga_ros2/data/deckga_output_serf_demo.pkl --obstacles_pkl data/obstacles/obstacles_serf_demo.pkl --out_pkl {MISSION_FILE}',
+            'Gazebo': gazebo,
+            'Aerostack2': base + "cd {PROJECT_GAZEBO_DIR}\nscript -q -e -f -c 'bash ./launch_as2.bash -m -s' /dev/null",
+            'GroundStation': base + "cd {PROJECT_GAZEBO_DIR}\nscript -q -e -f -c 'bash ./launch_ground_station.bash -m -t -v' /dev/null",
+            'Markers': base + 'python3 deckga_quicknav_ros2/rviz_serf_marker_node.py --quicknav_pkl {MISSION_FILE} --clamp_xy --line_width 0.15 --wp_scale 0.5',
+            'DryRun': base + executor + '--dry_run',
+            'Mission': base + executor + '--speed 1.0 --takeoff_settle_s 6 --first_wp_wait --ensure_reach --wp_settle_s 0.9 --log_dir results_csv_serf_demo --run_tag {RUN_LABEL}',
+            'Analysis': 'cd {PROJECT_DIR}\npython3 {TOOLS_FILE} logs --root {SERF_DIR}',
+            'Clean': "printf '%s\\n' 'Use Stop processes for managed jobs. Check detached tmux sessions with tmux ls; close only sessions belonging to this simulation.'",
+        }
+
+    def browse_ros_setup(self):
+        path = filedialog.askopenfilename(title='Select Aerostack2 setup.bash')
+        if path: self.ros_setup_var.set(path)
 
     def browse_world(self):
         path = filedialog.askopenfilename(filetypes=[('Simulation configuration', '*.yaml *.yml *.json')])
@@ -961,13 +877,14 @@ class GroundControlDashboard(tk.Tk):
     def load_serf_setup(self):
         """Load existing prepared assets; never regenerate or alter flight heights."""
         try:
-            generated = Path(self.project_dir_var.get()).expanduser() / 'serf/generated'
+            generated = Path(self.project_dir_var.get()).expanduser() / 'serf/dipraj'
             terrain = Path(self.terrain_dir_var.get()).expanduser()
-            world, mission = generated / 'world_serf.yaml', generated / 'mission.pkl'
-            model = terrain / 'models/serf_gazebo_v3'
-            image_path = model / 'materials/textures/serf_gazebo_diffuse_v4_4014.png'
-            for path in (world, mission, model / 'model.sdf', image_path):
-                if not path.is_file(): raise ValueError(f'Missing asset: {path}\nRun scripts/prepare_serf.py first or check the repository paths.')
+            world = generated / 'aerostack_examples/02_examples_gazebo_project/project_gazebo/config/world_swarm.yaml'
+            mission = Path(self.mission_file_var.get()).expanduser()
+            model = terrain / 'models/fireweed_serf'
+            image_path = model / 'materials/textures/serf_diffuse.png'
+            for path in (world, model / 'model.sdf', image_path):
+                if not path.is_file(): raise ValueError(f'Missing asset: {path}\nRun Plan routes first or check the repository paths.')
             heightmap = ET.parse(model / 'model.sdf').find('.//visual/geometry/heightmap')
             if heightmap is None: raise ValueError('Terrain visual heightmap not found.')
             sx, sy, _ = map(float, heightmap.findtext('size').split())
@@ -976,11 +893,13 @@ class GroundControlDashboard(tk.Tk):
                 raise ValueError('Invalid terrain dimensions.')
             from PIL import Image
             with Image.open(image_path) as source: image = source.convert('RGB')
-            with mission.open('rb') as source:
-                routes, frame = parse_route_data(RouteUnpickler(source).load(), self.namespaces, 'earth')
+            routes, frame = {}, 'earth'
+            if mission.is_file():
+                with mission.open('rb') as source:
+                    routes, frame = parse_route_data(RouteUnpickler(source).load(), self.namespaces, 'earth')
             self.world_file_var.set(str(world)); self.mission_file_var.set(str(mission))
             self.routes, self.route_frame = routes, frame
-            self.route_source, self.route_digest = mission.resolve(), self.file_digest(mission)
+            self.route_source, self.route_digest = mission.resolve(), self.file_digest(mission) if mission.is_file() else None
             self.route_frame_var.set(frame); self._display_frame = self.map_frame = frame
             self.image_bounds = self.map_bounds = (px-sx/2,px+sx/2,py-sy/2,py+sy/2)
             self.map_image = image; self.map_photo = None
@@ -998,19 +917,24 @@ class GroundControlDashboard(tk.Tk):
         if self._closing or self.process_manager.is_running(name):return
         self.stopping.discard(name)
         if name in ('StartLogging','Mission') and not self.apply_fleet():return
-        if name=='Clean' and (self.process_manager.is_running('Mission') or self.logging_state not in ('Stopped','Not started')):
+        if name=='Clean' and self.process_manager.is_running('Mission'):
             messagebox.showinfo('Clean','Stop the mission process and logging first.');return
         if name=='StartLogging' and self.logging_state not in ('Not started','Stopped'):
             messagebox.showinfo('Logging','Logging has already been started. Stop logging before starting another run.');return
+        if name in ('Planner', 'Mission', 'DryRun', 'Aerostack2') and self.namespaces != ['drone0', 'drone1', 'drone2']:
+            messagebox.showerror('SERF fleet', 'This demo configuration requires drone0,drone1,drone2. Update the simulator and planner together before changing the fleet.');return
         if name=='Mission':
             if not all(self.sample(ns,'pose') for ns in self.namespaces):
                 messagebox.showinfo('Mission not ready','Connect ROS and wait for fresh poses from every configured UAV.');return
             mission=Path(self.mission_file_var.get()).expanduser()
             if not mission.is_file():messagebox.showerror('Mission','Selected mission file does not exist.');return
-            if self.route_source is not None or not self.routes:
-                self.load_mission_routes(quiet=True)
-            else:
-                self.add_event('Displayed routes are an external preview, not verified against the execution pickle.')
+            try:
+                with mission.open('rb') as f: data = RouteUnpickler(f).load()
+                if 'quicknav_paths' not in data: raise ValueError('SERF executor requires quicknav_paths; select the QuickNav output.')
+                parse_route_data(data, self.namespaces, 'earth')
+            except Exception as exc:
+                messagebox.showerror('Mission format', str(exc));return
+            self.load_mission_routes(quiet=True)
         try:
             warning,critical=float(self.separation_warning_var.get()),float(self.separation_critical_var.get())
             if not math.isfinite(warning) or not math.isfinite(critical) or not 0<=critical<=warning:raise ValueError('Use 0 ≤ critical ≤ warning separation.')
@@ -1039,36 +963,21 @@ class GroundControlDashboard(tk.Tk):
         except OSError:return None
 
     def inspect_logging(self):
-        if self.logging_state in ('Not started','Stopped'):return
-        sig=self.latest_run_signature()
-        root=Path(self.project_dir_var.get()).expanduser()/'runs'
-        if self.active_run is None and sig and sig!=self._last_run_signature:
-            folder=(root/sig[1]).resolve()
-            if folder.parent==root.resolve() and folder.is_dir():
-                self.active_run=folder;self.run_id_var.set(str(folder));self.add_event(f'Run folder: {folder.name}')
-        if self.active_run is None:return
-        try:
-            files=list((self.active_run/'pose_csv').glob('*.csv'))
-            sizes=tuple(sorted((p.name,p.stat().st_size,p.stat().st_mtime_ns) for p in files))
-            pid_path=self.active_run/'separation_monitor.pid'
-            pid=int(pid_path.read_text().strip()) if pid_path.exists() else 0
-            alive=False
-            if pid>0:
-                try:os.kill(pid,0);alive=True
-                except ProcessLookupError:pass
-            if self._last_log_signature is not None and sizes!=self._last_log_signature:
-                self._log_bytes_changed=time.monotonic()
-            self._last_log_signature=sizes
-            if alive and time.monotonic()-self._log_bytes_changed<6:self.logging_state='Recording'
-            elif alive:self.logging_state='Started · no recent writes'
-            else:self.logging_state='Check logger processes'
-        except (OSError,ValueError):self.logging_state='Check log files'
+        root = Path(self.project_dir_var.get()).expanduser() / 'serf/dipraj/results_csv_serf_demo'
+        files = sorted(root.glob('*_summary.csv'), key=lambda p: p.stat().st_mtime) if root.exists() else []
+        if self.process_manager.is_running('Mission'):
+            self.logging_state = 'CSV buffered until exit'
+        elif files:
+            self.logging_state = 'CSV available · inspect results'
+            self.run_id_var.set(str(files[-1]))
+        else:
+            self.logging_state = 'Not started'
 
     def stop_all_async(self):
         if self._closing_worker and self._closing_worker.is_alive():return
         self.stopping.update(n for n in self.process_manager.processes if self.process_manager.is_running(n))
         self._closing_worker=threading.Thread(target=self.process_manager.stop_all,daemon=True);self._closing_worker.start()
-        self.add_event('Stopping managed processes. Detached logging/launch sessions may remain; use Stop logging for the recorded run.')
+        self.add_event('Stopping managed processes. Detached tmux launch sessions may remain; inspect them with tmux ls.')
 
     def export_requirements(self):
         target=filedialog.asksaveasfilename(initialdir=self.project_dir_var.get(),initialfile='requirements.txt',defaultextension='.txt')
@@ -1305,7 +1214,7 @@ class GroundControlDashboard(tk.Tk):
             self.step_labels[name].configure(text=state)
             blocked=running or (name=='Mission' and fresh!=len(self.namespaces)) or (name=='StartLogging' and self.logging_state not in ('Not started','Stopped'))
             button.configure(state='disabled' if blocked else 'normal',style='TButton')
-        for name in ('Gazebo','Aerostack2','StartLogging','Mission'):
+        for name in ('Planner','Gazebo','Aerostack2','DryRun','Mission'):
             if self.process_state(name)=='Not started' and str(self.step_buttons[name]['state'])!='disabled':
                 self.step_buttons[name].configure(style='Next.TButton');break
 
@@ -1540,4 +1449,3 @@ if __name__ == '__main__':
     else:
         app = GroundControlDashboard()
         app.mainloop()
-
