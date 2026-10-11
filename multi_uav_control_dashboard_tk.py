@@ -80,9 +80,9 @@ def follow_recording_camera(ign, env, process, world_name, stop):
                              'ignition.msgs.Boolean', 'data: "drone0"')
             if accepted(follow):
                 offset = request('/gui/follow/offset', 'ignition.msgs.Vector3d',
-                                 'ignition.msgs.Boolean', 'x: 0, y: 0, z: 30')
+                                 'ignition.msgs.Boolean', 'x: 0, y: 0, z: 8')
                 if accepted(offset):
-                    print('[Dashboard] Recording camera: following drone0, 30 m above.',
+                    print('[Dashboard] Recording camera: following drone0, 8 m above.',
                           flush=True)
                     return
         stop.wait(2)
@@ -635,6 +635,12 @@ class GroundControlDashboard(tk.Tk):
         self.separation_critical_var = tk.DoubleVar(value=3.0)
         self.log_queue = queue.Queue()
         self._closing = False
+        self.camera_target = tk.StringVar(value='drone0')
+        self.camera_height = tk.DoubleVar(value=8.0)
+        self.camera_height_label = tk.StringVar(value='8.0 m')
+        self.camera_status = tk.StringVar(value='Default on launch: follow drone0 at 8 m.')
+        self.camera_results = queue.Queue()
+        self.camera_busy = False
         self.process_manager = ProcessManager(self.enqueue_log)
         self.command_widgets = {}
         self._build_ui()
@@ -671,10 +677,113 @@ class GroundControlDashboard(tk.Tk):
         self.notebook.add(self.gcs, text='Mission / GCS')
         self.setup_tab = self._build_control_tab(self.notebook)
         self.notebook.add(self.setup_tab, text='Setup')
+        self.notebook.add(self._build_camera_tab(self.notebook), text='Gazebo camera')
         self.notebook.add(self._build_commands_tab(self.notebook), text='Commands')
         self.logs_tab = self._build_logs_tab(self.notebook)
         self.notebook.add(self.logs_tab, text='Logs')
         self.log_text.configure(bg='#f7f7f7', fg='#111111')
+
+    def _build_camera_tab(self, parent):
+        frame = ttk.Frame(parent, padding=24)
+        ttk.Label(frame, text='Gazebo recording camera',
+                  font=('TkDefaultFont', 16, 'bold')).pack(anchor='w')
+        ttk.Label(frame, text='Launch Gazebo first. These controls move the camera, not the UAVs.').pack(anchor='w', pady=(6, 18))
+        controls = ttk.LabelFrame(frame, text='Follow a UAV', padding=16)
+        controls.pack(fill='x')
+        ttk.Label(controls, text='Target UAV').grid(row=0, column=0, sticky='w', pady=8)
+        target = ttk.Combobox(controls, textvariable=self.camera_target,
+                              values=self.namespaces, state='readonly', width=20)
+        target.configure(postcommand=lambda: target.configure(values=self.namespaces))
+        target.grid(row=0, column=1, sticky='w')
+        ttk.Label(controls, text='Height above UAV').grid(row=1, column=0, sticky='w', padx=(0, 20))
+        slider = ttk.Scale(controls, from_=2, to=60, variable=self.camera_height,
+                           command=lambda value: self.camera_height_label.set(f'{float(value):.1f} m'))
+        slider.grid(row=1, column=1, sticky='ew', pady=16)
+        ttk.Label(controls, textvariable=self.camera_height_label, width=9).grid(row=1, column=2, padx=12)
+        controls.columnconfigure(1, weight=1)
+        presets = ttk.Frame(controls)
+        presets.grid(row=2, column=1, sticky='w')
+        for height in (8, 12, 20, 30):
+            ttk.Button(presets, text=f'{height} m',
+                       command=lambda h=height: self._camera_preset(h)).pack(side='left', padx=(0, 6))
+        actions = ttk.Frame(frame)
+        actions.pack(fill='x', pady=20)
+        self.camera_buttons = []
+        for label, action in [('Follow / apply height', 'follow'),
+                              ('Stop following', 'stop'), ('Map overview', 'overview')]:
+            button = ttk.Button(actions, text=label, command=lambda a=action: self._camera_action(a))
+            button.pack(side='left', padx=(0, 10))
+            self.camera_buttons.append(button)
+        ttk.Label(frame, text='Adjust the slider, then click Follow / apply height.\n'
+                  'Stop following leaves the camera where it is. Map overview restores the wide terrain view.\n'
+                  'Each new Gazebo launch starts with drone0 at 8 m.').pack(anchor='w')
+        ttk.Label(frame, textvariable=self.camera_status, wraplength=850).pack(anchor='w', pady=20)
+        self.after(100, self._camera_poll)
+        return frame
+
+    def _camera_preset(self, height):
+        self.camera_height.set(height)
+        self.camera_height_label.set(f'{height:.1f} m')
+
+    def _camera_action(self, action):
+        if self.camera_busy or self._closing:
+            return
+        ign = shutil.which('ign')
+        if not ign:
+            self.camera_status.set('Ignition executable not found. Start the dashboard with ROS available.')
+            return
+        target = self.camera_target.get()
+        height = round(self.camera_height.get(), 1)
+        if action == 'follow' and target not in self.namespaces:
+            self.camera_status.set('Select a UAV from the current fleet.')
+            return
+        boolean = 'ignition.msgs.Boolean'
+        requests = []
+        if action == 'follow':
+            requests = [('/gui/follow', 'ignition.msgs.StringMsg', 'data: ' + json.dumps(target)),
+                        ('/gui/follow/offset', 'ignition.msgs.Vector3d', f'x: 0, y: 0, z: {height}')]
+            status = f'Follow request accepted: {target}, {height:.1f} m above. Allow the view to settle.'
+        else:
+            requests = [('/gui/follow', 'ignition.msgs.StringMsg', 'data: ""')]
+            status = 'Following stopped. Camera position held.'
+            if action == 'overview':
+                requests.append(('/gui/move_to/pose', 'ignition.msgs.GUICamera',
+                                 'pose: {position: {x: 0, y: -180, z: 180}, '
+                                 'orientation: {x: -0.270598, y: 0.270598, z: 0.653281, w: 0.653281}}'))
+                status = 'Map overview requested. Following stopped.'
+        self.camera_busy = True
+        self.camera_status.set('Applying camera settings…')
+        for button in self.camera_buttons:
+            button.configure(state='disabled')
+
+        def work():
+            try:
+                for service, request_type, payload in requests:
+                    result = subprocess.run(
+                        [ign, 'service', '-s', service, '--reqtype', request_type,
+                         '--reptype', boolean, '--timeout', '3000', '--req', payload],
+                        capture_output=True, text=True, timeout=6)
+                    if result.returncode or not re.search(r'\bdata:\s*true\b', result.stdout):
+                        raise RuntimeError(f'{service} did not acknowledge the request. Check Gazebo is open and the camera plugin is ready.')
+                self.camera_results.put(status)
+            except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+                self.camera_results.put(f'Camera command failed: {exc}')
+        threading.Thread(target=work, name='gazebo-camera-control', daemon=True).start()
+
+    def _camera_poll(self):
+        if self._closing:
+            return
+        try:
+            message = self.camera_results.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self.camera_busy = False
+            self.camera_status.set(message)
+            self.enqueue_log('Camera', message)
+            for button in self.camera_buttons:
+                button.configure(state='normal')
+        self.after(100, self._camera_poll)
 
     def _scroll_area(self, parent):
         outer = ttk.Frame(parent)
