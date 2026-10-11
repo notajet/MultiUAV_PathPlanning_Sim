@@ -53,6 +53,44 @@ def bootstrap_ros():
                           str(Path(__file__).resolve()), *sys.argv[1:]])
 
 
+def follow_recording_camera(ign, env, process, world_name, stop):
+    """Set up the recording view once; never block the launch or Tk thread."""
+    deadline = time.monotonic() + 180
+
+    def request(service, request_type, reply_type, payload):
+        if stop.is_set() or process.poll() is not None:
+            return ''
+        try:
+            result = subprocess.run(
+                [ign, 'service', '-s', service, '--reqtype', request_type,
+                 '--reptype', reply_type, '--timeout', '2000', '--req', payload],
+                env=env, capture_output=True, text=True, timeout=5)
+            return result.stdout if result.returncode == 0 else ''
+        except (OSError, subprocess.TimeoutExpired):
+            return ''
+
+    def accepted(reply):
+        return re.search(r'\bdata:\s*true\b', reply) is not None
+
+    while not stop.is_set() and process.poll() is None and time.monotonic() < deadline:
+        scene = request(f'/world/{world_name}/scene/info',
+                        'ignition.msgs.Empty', 'ignition.msgs.Scene', '')
+        if re.search(r'\bname:\s*"drone0"', scene):
+            follow = request('/gui/follow', 'ignition.msgs.StringMsg',
+                             'ignition.msgs.Boolean', 'data: "drone0"')
+            if accepted(follow):
+                offset = request('/gui/follow/offset', 'ignition.msgs.Vector3d',
+                                 'ignition.msgs.Boolean', 'x: 0, y: 0, z: 30')
+                if accepted(offset):
+                    print('[Dashboard] Recording camera: following drone0, 30 m above.',
+                          flush=True)
+                    return
+        stop.wait(2)
+    if not stop.is_set() and process.poll() is None:
+        print('[Dashboard] Automatic camera setup timed out; simulation remains running.',
+              flush=True)
+
+
 def launch_dashboard_simulation(project, terrain, config, renderer):
     """Keep AS2 spawning/bridges, enforcing the same renderer as the GUI."""
     import yaml
@@ -101,6 +139,12 @@ def launch_dashboard_simulation(project, terrain, config, renderer):
         process = subprocess.Popen(['ros2', 'launch', 'as2_gazebo_assets', 'launch_simulation.py',
                                     f'simulation_config_file:={config}', f'gui_config_file:={gui}'],
                                    cwd=project, env=env)
+        camera_stop = threading.Event()
+        camera_thread = threading.Thread(
+            target=follow_recording_camera,
+            args=(real_ign, env, process, world_name, camera_stop),
+            name='gazebo-recording-camera', daemon=True)
+        camera_thread.start()
         try:
             return process.wait()
         except KeyboardInterrupt:
@@ -110,6 +154,9 @@ def launch_dashboard_simulation(project, terrain, config, renderer):
                 process.terminate()
                 process.wait()
             return 130
+        finally:
+            camera_stop.set()
+            camera_thread.join(timeout=6)
 
 OGRE_GUI = '''<gui>
   <plugin filename="MinimalScene" name="3D View">
@@ -119,6 +166,7 @@ OGRE_GUI = '''<gui>
     <camera_pose>0 -90 90 0 0.65 1.57</camera_pose>
   </plugin>
   <plugin filename="GzSceneManager" name="Scene Manager"/>
+  <plugin filename="CameraTracking" name="Camera tracking"/>
   <plugin filename="WorldControl" name="World control"/>
   <plugin filename="WorldStats" name="World stats"/>
   <plugin filename="EntityTree" name="Entity tree"/>
@@ -1545,4 +1593,5 @@ if __name__ == '__main__':
         bootstrap_ros()
         app = GroundControlDashboard()
         app.mainloop()
+
 
