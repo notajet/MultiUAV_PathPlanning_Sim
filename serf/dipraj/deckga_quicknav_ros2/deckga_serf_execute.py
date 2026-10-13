@@ -1,51 +1,13 @@
 #!/usr/bin/env python3
+"""SERF DECK-GA/QuickNav executor (local Gazebo frame, checked AS2 behaviour calls).
+
+Retains dashboard CLI flags. Planned real-world Z values are converted to local
+Gazebo Z by subtracting 114 m exactly once when input Z is in the real elevation
+band. Stops on rejected commands, stale localization, or failed waypoint arrival.
+This is simulation-only. Check route/obstacle clearance before flight.
 """
-deckga_serf_execute.py
 
-DECK-GA + QuickNav execution for the fireweed_serf SERF world (real-scale,
-132x132m footprint), adapted from ROS2_MultiUAV_3D's
-deckga_ros2/deckga_execute_antarctica.py - structurally the same (AS2
-wrappers, coord transform pipeline, ensure_reach threading, CSV logging),
-with deliberate differences documented inline at each one, not a blind copy:
-
-1. Loads 'quicknav_paths' (QuickNav 3D obstacle avoidance already applied -
-   see DECKGA_QuickNav.py), NOT 'deckga_paths' like the Antarctica script.
-   Antarctica's own pipeline never ran QuickNav; ours is built specifically
-   to demonstrate real obstacle avoidance, so flying the pre-avoidance path
-   would silently skip the whole point of tonight's work. Matches QCR's own
-   deckga_quicknav_execute.py's load_quicknav_pkl() convention exactly.
-
-2. zin/zout/z_base remap is a PASS-THROUGH by default (zin=zout=[0,300],
-   z_base=0), not Antarctica's rescaling defaults. Antarctica's remap exists
-   to rescale an arbitrary raw DECK-GA z-range into a chosen real altitude
-   band. Our SERF waypoints don't need that: Z was generated already in real
-   target-elevation terms (data/points/waypoints_serf_demo.txt - straddle
-   points sit inside each obstacle's real [ground, ground+height] band,
-   coverage points at real 122-145). Remapping again would double-transform
-   and silently move every carefully-placed detour altitude.
-
-3. takeoff_abs_z is NOT "min_waypoint_z + margin" (Antarctica's formula).
-   Our waypoint set deliberately includes low straddle points (as low as
-   ~117.9) placed near canopy-base specifically to force detours - not a
-   safe hover floor. Using Antarctica's formula here would compute a
-   takeoff target BELOW where drones physically rest (confirmed ~119.3-
-   119.7 in world_swarm.yaml's RESOLVED banner / Step 2), i.e. a "takeoff"
-   that asks the drone to descend. Anchored instead to that physics-
-   confirmed resting elevation + a fixed climb margin.
-
-4. clamp_xy defaults to +/-60 (SERF's 132m footprint, ~6m margin in), not
-   Antarctica's +/-30 (their own site's real extent).
-
-5. DEFAULT_FRAME_ID = "earth" is KEPT UNCHANGED from Antarctica. This is
-   what makes commanded Z mean absolute altitude in the world's ENU frame -
-   matches world_swarm.yaml's origin.altitude=0 design (Step 2), so
-   GPS-reported and physics altitude agree with these commanded Z values.
-
-Two execution modes, same as Antarctica's script:
-1) Default: go_to(wait=False) + pacing sleeps (command-level timing).
-2) --ensure_reach: per-UAV threaded execution with go_to(wait=True) at every
-   waypoint, to guarantee each waypoint is actually reached.
-"""
+from __future__ import annotations
 
 import argparse
 import csv
@@ -55,24 +17,19 @@ import pickle
 import subprocess
 import time
 import threading
+import sys
+import math
 from datetime import datetime
 from typing import List, Optional, Tuple, Dict, Any
 
 import numpy as np
 
-import rclpy
-from rclpy.executors import ExternalShutdownException
-from as2_python_api.drone_interface import DroneInterface
 
 DEFAULT_FRAME_ID = "earth"
 
-# Physics-confirmed resting elevation near the shared H start point, from
-# world_swarm.yaml's RESOLVED banner (Step 2) - drone0/1/2 settled at
-# Z~119.30-119.70 after the collision <pos>-vs-<collision><pose> fix, stable
-# across repeated samples. NOT model.sdf's visual/absolute elevation
-# (113.577-123.883) directly - this is the number physics actually agrees
-# with, confirmed by real pose telemetry, not read off the raster alone.
-PHYSICS_RESTING_ELEVATION = 119.5
+# Deprecated compatibility argument default only; actual takeoff uses
+# live per-UAV pose and a relative climb, not this hardcoded altitude.
+PHYSICS_RESTING_ELEVATION = 5.5
 
 
 # ----------------------------
@@ -100,62 +57,49 @@ def make_drone_interface(ns: str, use_sim_time: bool, verbose: bool) -> DroneInt
         return DroneInterface(ns)
 
 
-def safe_offboard_arm(drone: DroneInterface) -> None:
+def checked_result(label, result):
+    # AS2 versions may return None for fire-and-forget calls; pose verification
+    # handles actual execution. Explicit False or an unsuccessful result is fatal.
+    if result is False or (hasattr(result, 'success') and not result.success) or (hasattr(result, 'accepted') and result.accepted is False):
+        raise RuntimeError(f'{label} rejected: {result!r}')
+    print(f'[AS2] {label}: return={result!r}', flush=True)
+    return result
+
+
+def checked_call(drone, name, *args, **kwargs):
+    print(f'[AS2] {name} args={args!r} kwargs={kwargs!r}', flush=True)
     try:
-        drone.offboard()
-    except Exception:
-        try:
-            drone.set_offboard_mode()
-        except Exception:
-            pass
+        result = getattr(drone, name)(*args, **kwargs)
+    except Exception as exc:
+        raise RuntimeError(f'{name} raised {type(exc).__name__}: {exc}') from exc
+    return checked_result(name, result)
 
+
+def safe_offboard_arm(drone):
+    # AS2 examples use arm -> offboard -> takeoff; do not mask service failures.
+    checked_call(drone, 'arm')
+    checked_call(drone, 'offboard')
+
+
+def safe_takeoff(drone, height, wait):
+    # AS2 takeoff height is a climb relative to the takeoff point, NOT world Z.
     try:
-        drone.arm()
-    except Exception:
-        pass
+        return checked_call(drone, 'takeoff', float(height), 0.7, bool(wait))
+    except RuntimeError as exc:
+        # A TypeError is the only legitimate signature compatibility fallback.
+        if 'TypeError' not in str(exc):
+            raise
+        return checked_call(drone, 'takeoff', height=float(height), wait=bool(wait))
 
 
-def safe_takeoff(drone: DroneInterface, height: float, wait: bool) -> None:
-    try:
-        drone.takeoff(height=float(height), wait=bool(wait))
-    except TypeError:
-        try:
-            drone.takeoff(height=float(height))
-        except Exception:
-            pass
-    except Exception:
-        pass
+def safe_land(drone, wait):
+    return checked_call(drone, 'land', 0.4, bool(wait))
 
 
-def safe_land(drone: DroneInterface, wait: bool) -> None:
-    try:
-        drone.land(wait=bool(wait))
-    except TypeError:
-        try:
-            drone.land()
-        except Exception:
-            pass
-    except Exception:
-        pass
-
-
-def safe_go_to(
-    drone: DroneInterface, x: float, y: float, z: float,
-    speed: float, frame_id: str, wait: bool,
-) -> bool:
-    try:
-        drone.go_to(x=x, y=y, z=z, speed=float(speed), frame_id=str(frame_id), wait=bool(wait))
-        return True
-    except TypeError:
-        pass
-    except Exception:
-        return False
-
-    try:
-        drone.go_to(x, y, z, float(speed), str(frame_id), bool(wait))
-        return True
-    except Exception:
-        return False
+def safe_go_to(drone, x, y, z, speed, frame_id, wait):
+    result = checked_call(drone, 'go_to', x=float(x), y=float(y), z=float(z),
+                          speed=float(speed), frame_id=str(frame_id), wait=bool(wait))
+    return result is not False
 
 
 # ----------------------------
@@ -326,7 +270,7 @@ def wait_for_actions(namespaces: List[str], timeout_s: float) -> None:
 
         time.sleep(1.0)
 
-    print("[WARN] Timeout waiting for actions. Continuing anyway (may cause rejections).")
+    raise TimeoutError("Required AS2 behaviour actions did not all appear")
 
 
 # ----------------------------
@@ -379,7 +323,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     ap.add_argument("--speed", type=float, default=1.5)
 
-    ap.add_argument("--wait_actions_s", type=float, default=60.0)
+    ap.add_argument("--wait_actions_s", type=float, default=49.0)
     ap.add_argument("--init_wait_s", type=float, default=5.0)
     ap.add_argument("--pre_arm_wait_s", type=float, default=0.0)
     ap.add_argument("--takeoff_settle_s", type=float, default=6.0)
@@ -387,9 +331,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Takeoff anchored to the physics-confirmed resting elevation (module
     # docstring point 3), not "min_waypoint_z + margin" like Antarctica.
     ap.add_argument("--takeoff_base_z", type=float, default=PHYSICS_RESTING_ELEVATION,
-                     help="Base elevation takeoff climbs above (default: Step 2's physics-confirmed resting Z)")
+                     help="Legacy argument, ignored: takeoff uses each measured starting pose")
     ap.add_argument("--takeoff_margin", type=float, default=3.0,
-                     help="takeoff_abs_z = takeoff_base_z + margin")
+                     help="Relative takeoff climb above each drone home position")
     ap.add_argument("--takeoff_sequential", action="store_true")
 
     ap.add_argument("--first_wp_wait", action="store_true")
@@ -402,10 +346,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # SERF's 132x132m footprint (+/-66), ~6m safety margin in - module docstring point 4.
     ap.add_argument("--clamp_xy", action="store_true")
-    ap.add_argument("--x_min", type=float, default=-60.0)
-    ap.add_argument("--x_max", type=float, default=60.0)
-    ap.add_argument("--y_min", type=float, default=-60.0)
-    ap.add_argument("--y_max", type=float, default=60.0)
+    ap.add_argument("--x_min", type=float, default=-49.0)
+    ap.add_argument("--x_max", type=float, default=49.0)
+    ap.add_argument("--y_min", type=float, default=-42.0)
+    ap.add_argument("--y_max", type=float, default=42.0)
 
     # Pass-through by default - module docstring point 2.
     ap.add_argument("--zin_min", type=float, default=0.0)
@@ -413,6 +357,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--zout_min", type=float, default=0.0)
     ap.add_argument("--zout_max", type=float, default=300.0)
     ap.add_argument("--z_base", type=float, default=0.0)
+    ap.add_argument("--serf_height_origin", type=float, default=114.0, help="Real-world height reference of local SERF terrain")
+    ap.add_argument("--arrival_tolerance", type=float, default=0.8)
+    ap.add_argument("--arrival_timeout", type=float, default=180.0)
+    ap.add_argument("--pose_stale_s", type=float, default=4.0)
 
     ap.add_argument("--log_dir", default="results_serf_csv", help="directory to write CSV logs")
     ap.add_argument("--run_tag", default="serf_demo", help="string tag included in output filenames")
@@ -434,336 +382,201 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return ap
 
 
+class PoseObserver:
+    def __init__(self, namespaces, frame):
+        self.frame = frame
+        self.lock = threading.Lock()
+        self.latest = {}
+        self.node = Node('serf_mission_pose_observer')
+        self.subs = []
+        for ns in namespaces:
+            self.subs.append(self.node.create_subscription(
+                PoseStamped, f'/{ns}/self_localization/pose',
+                lambda msg, ns=ns: self.on_pose(ns, msg), qos_profile_sensor_data))
+        self.executor = SingleThreadedExecutor()
+        self.executor.add_node(self.node)
+        self.thread = threading.Thread(target=self.executor.spin, daemon=True)
+        self.thread.start()
+
+    def on_pose(self, ns, msg):
+        pos = msg.pose.position
+        xyz = (float(pos.x), float(pos.y), float(pos.z))
+        if all(map(math.isfinite, xyz)):
+            with self.lock:
+                self.latest[ns] = (time.monotonic(), msg.header.frame_id, xyz)
+
+    def get(self, ns, stale_s):
+        with self.lock:
+            entry = self.latest.get(ns)
+        if entry is None or time.monotonic() - entry[0] > stale_s:
+            raise RuntimeError(f'{ns}: pose missing or stale')
+        if entry[1] != self.frame:
+            raise RuntimeError(f'{ns}: pose frame {entry[1]!r} != expected {self.frame!r}')
+        return entry[2]
+
+    def ready(self, ns, timeout, stale):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                return self.get(ns, stale)
+            except RuntimeError:
+                time.sleep(0.15)
+        raise TimeoutError(f'{ns}: no fresh localization in frame {self.frame}')
+
+    def wait_near(self, ns, target, tolerance, timeout, stale, abort):
+        end = time.monotonic() + timeout
+        stable_since = None
+        while time.monotonic() < end:
+            if abort.is_set():
+                raise RuntimeError('Mission aborted by another UAV failure')
+            p = self.get(ns, stale)
+            dist = math.dist(p, target)
+            if dist <= tolerance:
+                if stable_since is None:
+                    stable_since = time.monotonic()
+                if time.monotonic() - stable_since >= 0.4:
+                    return p
+            else:
+                stable_since = None
+            time.sleep(0.12)
+        raise TimeoutError(f'{ns}: timed out near {tuple(round(v,2) for v in target)}; '
+                           f'last position={self.get(ns, stale)}')
+
+    def close(self):
+        self.executor.shutdown()
+        self.thread.join(timeout=3)
+        self.node.destroy_node()
+
+
 def main():
-    ap = build_arg_parser()
-    args = ap.parse_args()
-
-    namespaces = [s.strip() for s in args.namespaces.split(",") if s.strip()]
-    if not namespaces:
-        raise ValueError("No namespaces provided")
-
-    print(f"Loading DECK-GA+QuickNav paths: {args.deckga_pkl}")
-    raw_paths, offset_used = load_quicknav_pkl(args.deckga_pkl)
-    raw_paths = raw_paths[: len(namespaces)]
-
-    if len(raw_paths) < len(namespaces):
-        raise ValueError(
-            f"PKL contains {len(raw_paths)} paths but --namespaces has {len(namespaces)} drones. "
-            "Run DECK_GA.py + DECKGA_QuickNav.py again with matching --num_uavs."
-        )
-
-    paths_m = transform_paths(
-        raw_paths, offset_used=offset_used, coord_mode=args.coord_mode,
-        xy_scale=args.xy_scale, xy_center_x=args.xy_center_x, xy_center_y=args.xy_center_y,
-        clamp_xy=args.clamp_xy, x_min=args.x_min, x_max=args.x_max, y_min=args.y_min, y_max=args.y_max,
-        zin_min=args.zin_min, zin_max=args.zin_max, zout_min=args.zout_min, zout_max=args.zout_max,
-        z_base=args.z_base,
-    )
-
-    xmin, xmax, ymin, ymax, zmin, zmax = print_ranges(paths_m)
-    planned_lengths, planned_times_s, planned_makespan = planned_times(paths_m, args.speed)
-
-    print("\n=== Planned timing (kinematic model) ===")
-    print(f"Assumed constant speed: {float(args.speed):.3f} m/s")
-    for i in range(len(paths_m)):
-        print(f"UAV {i}: length={planned_lengths[i]:.3f} m, planned_time={planned_times_s[i]:.2f} s, "
-              f"n_waypoints={len(paths_m[i])}")
-    print(f"Planned makespan (parallel UAVs): {planned_makespan:.2f} s")
-    print("======================================\n")
-
-    takeoff_abs_z = float(args.takeoff_base_z) + float(args.takeoff_margin)
-    print(f"Takeoff ABS z = takeoff_base_z ({args.takeoff_base_z:.2f}, physics-confirmed resting elevation) "
-          f"+ margin ({args.takeoff_margin:.2f}) = {takeoff_abs_z:.2f}")
-    print(f"(For reference, mission waypoint z-range is [{zmin:.2f}, {zmax:.2f}] - NOT used to derive takeoff "
-          f"height, since low waypoints here are deliberately near canopy-base to force detours, not a safe floor)")
-
+    args = build_arg_parser().parse_args()
+    namespaces = [n.strip() for n in args.namespaces.split(',') if n.strip()]
+    if not namespaces or args.speed <= 0 or args.takeoff_margin <= 0 or args.arrival_timeout <= 0:
+        raise ValueError('Require namespaces and positive speed, takeoff_margin, arrival_timeout')
+    raw, offset = load_quicknav_pkl(args.deckga_pkl)
+    if len(raw) < len(namespaces):
+        raise ValueError(f'QuickNav has {len(raw)} paths for {len(namespaces)} UAVs')
+    paths = transform_paths(raw[:len(namespaces)], offset, args.coord_mode,
+                            args.xy_scale, args.xy_center_x, args.xy_center_y,
+                            args.clamp_xy, args.x_min, args.x_max, args.y_min, args.y_max,
+                            args.zin_min, args.zin_max, args.zout_min, args.zout_max, args.z_base)
+    # SERF planner produces elevations around 118..145 m. Convert only once.
+    zs = np.concatenate([p[:,2] for p in paths])
+    if float(np.median(zs)) > 60.0:
+        for path in paths:
+            path[:,2] -= args.serf_height_origin
+        print(f'[FRAME] Converted planner real elevation to Gazebo local Z: -{args.serf_height_origin} m')
+    else:
+        print('[FRAME] Waypoints already appear local; not applying a second Z offset')
+    print_ranges(paths)
+    if args.clamp_xy:
+        print('[WARNING] --clamp_xy can distort planned trajectories. Clamped paths are not certified obstacle-free.', flush=True)
+    for ns, path in zip(namespaces, paths):
+        if not len(path) or not np.isfinite(path).all():
+            raise ValueError(f'{ns}: invalid route')
+        if (np.abs(path[:,0]) > 51.0).any() or (np.abs(path[:,1]) > 44.0).any():
+            raise ValueError(f'{ns}: route exceeds loaded terrain footprint (x +/-51, y +/-44); '
+                             'regenerate/transform route to the loaded world. No flight commanded.')
+        if (path[:,2] < 0).any():
+            raise ValueError(f'{ns}: negative local height in route')
     if args.dry_run:
-        print("\n=== FIRST WP per UAV (post-transform, pre-flight check) ===")
-        firsts = [p[0] for p in paths_m]
-        for i, wp in enumerate(firsts):
-            print(f"  UAV {i}: FIRST WP -> (x={wp[0]:.2f}, y={wp[1]:.2f}, z={wp[2]:.2f})")
-        for i in range(len(firsts)):
-            for j in range(i + 1, len(firsts)):
-                dist = float(np.linalg.norm(firsts[i][:2] - firsts[j][:2]))
-                print(f"  UAV {i}-UAV {j} XY separation: {dist:.2f} m")
-        print("\n[--dry_run] Stopping here - no ROS2/AS2 connection made, no drone commanded.")
-        return
+        for ns, path in zip(namespaces, paths):
+            print(f'[DRY RUN] {ns}: {len(path)} points, first={path[0]}, final={path[-1]}')
+        return 0
 
-    print("Initializing rclpy...")
+    global rclpy, Node, SingleThreadedExecutor, qos_profile_sensor_data, PoseStamped, DroneInterface
+    import rclpy
+    from rclpy.node import Node
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import qos_profile_sensor_data
+    from geometry_msgs.msg import PoseStamped
+    from as2_python_api.drone_interface import DroneInterface
     rclpy.init()
-
-    drones: List[DroneInterface] = []
-    run_stamp = now_tag()
-    ensure_dir(args.log_dir)
+    drones = {}
+    observer = None
+    abort = threading.Event()
     try:
         wait_for_actions(namespaces, args.wait_actions_s)
-
-        print("Creating DroneInterface objects...")
+        observer = PoseObserver(namespaces, args.frame_id)
+        home = {ns: observer.ready(ns, 30.0, args.pose_stale_s) for ns in namespaces}
+        print('[POSE] Preflight home:', home, flush=True)
+        # Require all drones near ground before attempting relative takeoff.
+        if any(not 0 <= p[2] <= 20 for p in home.values()):
+            raise RuntimeError('Spawn altitudes inconsistent with local 0..10 m SERF terrain')
         for ns in namespaces:
-            drones.append(make_drone_interface(ns, use_sim_time=args.use_sim_time, verbose=args.verbose))
-
-        print(f"Initial settle wait: {args.init_wait_s:.1f}s")
-        time.sleep(args.init_wait_s)
-
-        if args.pre_arm_wait_s > 0.0:
-            print(f"Pre-arm warmup wait: {args.pre_arm_wait_s:.1f}s")
-            time.sleep(args.pre_arm_wait_s)
-
-        t_exec_start = time.perf_counter()
-
-        t_arm_start = time.perf_counter()
-        print("Switching to offboard + arming...")
-        for d in drones:
-            safe_offboard_arm(d)
-        t_arm_end = time.perf_counter()
-
-        t_takeoff_start = time.perf_counter()
-        if args.takeoff_sequential:
-            print(f"Taking off SEQUENTIALLY to ABS z={takeoff_abs_z:.2f} ({args.frame_id} frame)...")
-            for d in drones:
-                safe_takeoff(d, height=takeoff_abs_z, wait=True)
-        else:
-            print(f"Taking off ALL drones in parallel to ABS z={takeoff_abs_z:.2f} ({args.frame_id} frame)...")
-            for d in drones:
-                safe_takeoff(d, height=takeoff_abs_z, wait=False)
-        t_takeoff_end = time.perf_counter()
-
-        time.sleep(args.takeoff_settle_s)
-
-        for d in drones:
+            drones[ns] = make_drone_interface(ns, True, args.verbose)
+        time.sleep(max(0.0, args.init_wait_s))
+        for ns in namespaces:
+            print(f'[ARM] {ns}', flush=True)
+            safe_offboard_arm(drones[ns])
+        # Independent takeoff positions accommodate variations in ground elevation.
+        for ns in namespaces:
+            print(f'[TAKEOFF] {ns}: relative climb {args.takeoff_margin:.2f} m', flush=True)
+            safe_takeoff(drones[ns], args.takeoff_margin, False)
+        for ns in namespaces:
+            target = (home[ns][0], home[ns][1], home[ns][2]+args.takeoff_margin)
+            observer.wait_near(ns, target, args.arrival_tolerance, 45.0, args.pose_stale_s, abort)
+            print(f'[TAKEOFF REACHED] {ns}', flush=True)
+        time.sleep(max(0.0, args.takeoff_settle_s))
+        # Per-drone threads preserve parallel execution and catch all failures.
+        errors = []
+        logs = {}
+        started = time.monotonic()
+        def run_path(ns, path):
+            records = []
             try:
-                d.offboard()
-            except Exception:
-                pass
-
-        t_handshake_start = time.perf_counter()
-        if args.first_wp_wait:
-            print("First-waypoint handshake (wait=True per drone)...")
-            for i, d in enumerate(drones):
-                p = paths_m[i]
-                if len(p) == 0:
-                    continue
-                x, y, z = map(float, p[0])
-                print(f"[{namespaces[i]}] FIRST WP (blocking) -> (x={x:.2f}, y={y:.2f}, z={z:.2f})")
-                safe_go_to(d, x, y, z, args.speed, args.frame_id, wait=True)
-            time.sleep(1.0)
-        t_handshake_end = time.perf_counter()
-
-        t_paths_start = time.perf_counter()
-
-        if args.ensure_reach:
-            print("Executing paths with --ensure_reach (per-UAV threads, wait=True per WP)...")
-            t0 = time.perf_counter()
-
-            seg_logs: List[List[Dict[str, Any]]] = [[] for _ in range(len(drones))]
-            threads: List[threading.Thread] = []
-
-            for i, d in enumerate(drones):
-                p = paths_m[i]
-                th = threading.Thread(
-                    target=_uav_worker_wait_each_wp,
-                    args=(namespaces[i], i, d, p, float(args.speed), str(args.frame_id),
-                          float(args.wp_settle_s), t0, seg_logs[i]),
-                    daemon=True,
-                )
-                threads.append(th)
-                th.start()
-
-            for th in threads:
-                th.join()
-
-            t_paths_end = time.perf_counter()
-
-            mission_times_s: List[float] = []
-            for i in range(len(drones)):
-                if not seg_logs[i]:
-                    mission_times_s.append(0.0)
-                else:
-                    mission_times_s.append(float(seg_logs[i][-1]["done_time_s"] - seg_logs[i][0]["cmd_time_s"]))
-
-        else:
-            print("Executing DECK-GA+QuickNav paths (parallel waypoint stepping, wait=False)...")
-            max_len = max((len(p) for p in paths_m), default=0)
-
-            last_sent: List[Optional[np.ndarray]] = [None] * len(drones)
-            first_wp_cmd_t: List[Optional[float]] = [None] * len(drones)
-            last_wp_cmd_t: List[Optional[float]] = [None] * len(drones)
-            seg_logs: List[List[Dict[str, Any]]] = [[] for _ in range(len(drones))]
-            cum_dist: List[float] = [0.0 for _ in range(len(drones))]
-            last_cmd_time: List[Optional[float]] = [None for _ in range(len(drones))]
-
-            for k in range(max_len):
-                step_dists: List[float] = []
-
-                for i, d in enumerate(drones):
-                    p = paths_m[i]
-                    if k >= len(p) or len(p) == 0:
-                        continue
-
-                    x, y, z = map(float, p[k])
-                    print(f"[{namespaces[i]}] WP {k+1}/{len(p)} -> (x={x:.2f}, y={y:.2f}, z={z:.2f})")
-                    safe_go_to(d, x, y, z, args.speed, args.frame_id, wait=False)
-
-                    t_cmd_abs = time.perf_counter()
-                    t_cmd_rel = t_cmd_abs - t_paths_start
-
-                    if first_wp_cmd_t[i] is None:
-                        first_wp_cmd_t[i] = t_cmd_abs
-                    last_wp_cmd_t[i] = t_cmd_abs
-
-                    if last_sent[i] is None:
-                        seg_dist = 0.0
-                    else:
-                        seg_dist = float(np.linalg.norm(np.array([x, y, z], dtype=float) - last_sent[i]))
-
-                    if last_cmd_time[i] is None:
-                        seg_dt = 0.0
-                    else:
-                        seg_dt = float(t_cmd_abs - last_cmd_time[i])
-
-                    cum_dist[i] += seg_dist
-                    seg_speed_cmd = (seg_dist / seg_dt) if seg_dt > 1e-9 else 0.0
-
-                    seg_logs[i].append({
-                        "wp_idx": int(k + 1), "x": float(x), "y": float(y), "z": float(z),
-                        "cmd_time_s": float(t_cmd_rel), "seg_dist_m": float(seg_dist),
-                        "seg_dt_s": float(seg_dt), "seg_speed_cmd_mps": float(seg_speed_cmd),
-                        "cum_dist_m": float(cum_dist[i]),
-                    })
-
-                    last_cmd_time[i] = t_cmd_abs
-                    last_sent[i] = np.array([x, y, z], dtype=float)
-                    step_dists.append(seg_dist)
-
-                if step_dists:
-                    max_step = max(step_dists)
-                    sleep_t = max(0.30, float(max_step / max(args.speed, 1e-6)))
-                    time.sleep(sleep_t)
-
-            t_paths_end = time.perf_counter()
-
-            mission_times_s = []
-            for i in range(len(drones)):
-                first = first_wp_cmd_t[i]
-                last = last_wp_cmd_t[i]
-                mission_times_s.append(float(last - first) if (first is not None and last is not None) else 0.0)
-
-        print("Hover 2s...")
-        t_hover_start = time.perf_counter()
-        time.sleep(2.0)
-        t_hover_end = time.perf_counter()
-
-        print("Landing all drones (non-blocking)...")
-        t_land_start = time.perf_counter()
-        for d in drones:
-            safe_land(d, wait=False)
-        time.sleep(3.0)
-        t_land_end = time.perf_counter()
-
-        t_exec_end = time.perf_counter()
-        print("Done.")
-
-        print("\n=== Executed timing (wall-clock) ===")
-        print(f"Offboard+arm phase : {_fmt_s(t_arm_end - t_arm_start)}")
-        print(f"Takeoff phase      : {_fmt_s(t_takeoff_end - t_takeoff_start)}")
-        print(f"1st WP handshake   : {_fmt_s(t_handshake_end - t_handshake_start)}")
-        print(f"Path execution     : {_fmt_s(t_paths_end - t_paths_start)}")
-        print(f"Hover phase        : {_fmt_s(t_hover_end - t_hover_start)}")
-        print(f"Landing phase      : {_fmt_s(t_land_end - t_land_start)}")
-        print(f"TOTAL (arm->land)  : {_fmt_s(t_exec_end - t_exec_start)}")
-
-        print("\n=== Mission completion time ===")
-        for i, tm in enumerate(mission_times_s):
-            print(f"UAV {i}: {_fmt_s(tm)}")
-        mission_makespan = max(mission_times_s) if mission_times_s else 0.0
-        print(f"Mission makespan (parallel UAVs): {_fmt_s(mission_makespan)}")
-        print("=========================================================\n")
-
-        executed_uav_dists_m: List[float] = []
-        for i in range(len(drones)):
-            if seg_logs is None or len(seg_logs) <= i or len(seg_logs[i]) == 0:
-                executed_uav_dists_m.append(0.0)
-            else:
-                executed_uav_dists_m.append(float(seg_logs[i][-1].get("cum_dist_m", 0.0)))
-
-        executed_total_dist_m = float(np.sum(executed_uav_dists_m))
-
-        print("\n=== Executed (waypoint-to-waypoint) flying distances ===")
-        for i, d_m in enumerate(executed_uav_dists_m):
-            print(f"UAV {i}: {d_m:.3f} m")
-        print(f"TOTAL (sum UAV0..N): {executed_total_dist_m:.3f} m")
-        print("=========================================================\n")
-
-        summary_path = os.path.join(args.log_dir, f"run_{args.run_tag}_{run_stamp}_summary.csv")
-
-        base_summary_header = [
-            "run_tag", "timestamp", "deckga_pkl", "num_uavs", "namespaces", "speed_mps",
-            "takeoff_abs_z", "planned_makespan_s", "executed_total_arm_to_land_s",
-            "executed_path_phase_s", "mission_makespan_s",
-            "offboard_arm_s", "takeoff_s", "handshake_s", "hover_s", "landing_s", "ensure_reach",
-        ]
-
-        planned_uav_dist_headers = [f"planned_uav{i}_dist_m" for i in range(len(drones))]
-        executed_uav_dist_headers = [f"executed_uav{i}_dist_m" for i in range(len(drones))]
-
-        summary_header = (
-            base_summary_header + planned_uav_dist_headers + ["planned_total_dist_m"]
-            + executed_uav_dist_headers + ["executed_total_dist_m"]
-        )
-
-        planned_total_dist_m = float(np.sum(planned_lengths)) if planned_lengths else 0.0
-
-        base_summary_row = [
-            str(args.run_tag), str(run_stamp), str(args.deckga_pkl), int(len(drones)),
-            ",".join(namespaces), float(args.speed), float(takeoff_abs_z), float(planned_makespan),
-            float(t_exec_end - t_exec_start), float(t_paths_end - t_paths_start), float(mission_makespan),
-            float(t_arm_end - t_arm_start), float(t_takeoff_end - t_takeoff_start),
-            float(t_handshake_end - t_handshake_start), float(t_hover_end - t_hover_start),
-            float(t_land_end - t_land_start), bool(args.ensure_reach),
-        ]
-
-        summary_row = [[
-            *base_summary_row, *[float(x) for x in planned_lengths], float(planned_total_dist_m),
-            *[float(x) for x in executed_uav_dists_m], float(executed_total_dist_m),
-        ]]
-
-        write_csv(summary_path, summary_header, summary_row)
-        print(f"[LOG] Wrote summary CSV: {summary_path}")
-
-        for i in range(len(drones)):
-            uav_path = os.path.join(args.log_dir, f"run_{args.run_tag}_{run_stamp}_uav{i}_segments.csv")
-
-            if args.ensure_reach:
-                header = ["wp_idx", "x", "y", "z", "cmd_time_s", "done_time_s",
-                          "seg_dist_m", "seg_dt_s", "seg_speed_mps", "cum_dist_m", "ok"]
-                rows = [[r["wp_idx"], r["x"], r["y"], r["z"], r["cmd_time_s"], r["done_time_s"],
-                         r["seg_dist_m"], r["seg_dt_s"], r["seg_speed_mps"], r["cum_dist_m"], r["ok"]]
-                        for r in seg_logs[i]]
-            else:
-                header = ["wp_idx", "x", "y", "z", "cmd_time_s", "seg_dist_m",
-                          "seg_dt_s", "seg_speed_cmd_mps", "cum_dist_m"]
-                rows = [[r["wp_idx"], r["x"], r["y"], r["z"], r["cmd_time_s"], r["seg_dist_m"],
-                         r["seg_dt_s"], r["seg_speed_cmd_mps"], r["cum_dist_m"]]
-                        for r in seg_logs[i]]
-
-            write_csv(uav_path, header, rows)
-            print(f"[LOG] Wrote UAV{i} segments CSV: {uav_path}")
-
-    except KeyboardInterrupt:
-        print("\nInterrupted (Ctrl+C). Best-effort landing...")
-        for d in drones:
-            safe_land(d, wait=False)
-        time.sleep(2.0)
-
-    except ExternalShutdownException:
-        print("\nROS shutdown detected. Exiting cleanly.")
-
+                for k, xyz in enumerate(path):
+                    if abort.is_set():
+                        return
+                    x, y, z = (float(v) for v in xyz)
+                    before = observer.get(ns, args.pose_stale_s)
+                    print(f'[{ns}] WP {k+1}/{len(path)} -> ({x:.2f},{y:.2f},{z:.2f})', flush=True)
+                    safe_go_to(drones[ns], x, y, z, args.speed, args.frame_id, False)
+                    after = observer.wait_near(ns, (x,y,z), args.arrival_tolerance,
+                                               args.arrival_timeout, args.pose_stale_s, abort)
+                    records.append([k+1,x,y,z,time.monotonic()-started,
+                                    math.dist(before, after), *after, True])
+                    print(f'[{ns}] WP {k+1} REACHED', flush=True)
+                    time.sleep(max(0.0, args.wp_settle_s))
+            except Exception as exc:
+                abort.set()
+                errors.append(f'{ns}: {type(exc).__name__}: {exc}')
+            finally:
+                logs[ns] = records
+        threads = [threading.Thread(target=run_path,args=(ns,path),daemon=True)
+                   for ns,path in zip(namespaces,paths)]
+        for t in threads: t.start()
+        for t in threads: t.join()
+        os.makedirs(args.log_dir,exist_ok=True)
+        tag=now_tag()
+        for ns,rows in logs.items():
+            write_csv(os.path.join(args.log_dir,f'run_{args.run_tag}_{tag}_{ns}_segments.csv'),
+                      ['wp_idx','x','y','z','time_s','actual_segment_m',
+                       'actual_x','actual_y','actual_z','reached'],rows)
+        if errors:
+            raise RuntimeError('; '.join(errors))
+        for ns in namespaces:
+            safe_land(drones[ns], False)
+        print('[SUCCESS] All waypoints reached; landing commanded (landing not independently confirmed).',flush=True)
+        return 0
+    except BaseException as exc:
+        print(f'[MISSION FAILED] {type(exc).__name__}: {exc}',file=sys.stderr,flush=True)
+        abort.set()
+        # No blind landing in terrain: use operator to inspect UAV state.
+        return 1
     finally:
-        try:
+        if observer is not None:
+            observer.close()
+        for drone in drones.values():
+            try: drone.shutdown()
+            except Exception: pass
+        if rclpy.ok():
             rclpy.shutdown()
-        except Exception:
-            pass
 
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f'[SETUP FAILED] {type(exc).__name__}: {exc}',file=sys.stderr)
+        sys.exit(1)
 
-if __name__ == "__main__":
-    main()
