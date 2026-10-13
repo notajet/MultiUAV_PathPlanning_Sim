@@ -27,8 +27,8 @@
   # Behaviors Motion
   TakeoffBehavior:
     ros__parameters:
-      takeoff_plugin_name: "takeoff_plugin_speed"
-      # takeoff_plugin_name: "takeoff_plugin_position"
+      # takeoff_plugin_name: "takeoff_plugin_speed"
+      takeoff_plugin_name: "takeoff_plugin_position"
       # takeoff_plugin_name: "takeoff_plugin_trajectory"
   LandBehavior:
     ros__parameters:
