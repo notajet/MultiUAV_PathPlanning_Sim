@@ -452,14 +452,18 @@ def main():
 
                 stage = 'TAKEOFF'
                 print(f'[TAKEOFF] {ns}: relative climb {args.takeoff_margin:.2f} m', flush=True)
-                # Wait for the AS2 takeoff action to finish before GoTo.
-                # This wait is per-UAV: other UAV worker threads continue independently.
-                safe_takeoff(drone, args.takeoff_margin, True)
+                # Do not wait inside DroneInterface.takeoff; its blocking API
+                # previously held the sequence even when the pose reached target.
+                safe_takeoff(drone, args.takeoff_margin, False)
                 target = (starting_pose[0], starting_pose[1],
                           starting_pose[2] + args.takeoff_margin)
                 observer.wait_near(ns, target, args.arrival_tolerance,
                                    args.arrival_timeout, args.pose_stale_s, abort)
                 print(f'[TAKEOFF REACHED] {ns}: {target}', flush=True)
+                stage = 'TAKEOFF_HANDOVER'
+                print(f'[TAKEOFF STOP] {ns}: releasing TakeoffBehavior', flush=True)
+                checked_result('takeoff.stop', drone.takeoff.stop())
+                print(f'[TAKEOFF RELEASED] {ns}', flush=True)
                 time.sleep(max(0.0, args.takeoff_settle_s))
 
                 stage = 'WAYPOINT'
