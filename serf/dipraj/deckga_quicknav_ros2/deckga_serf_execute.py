@@ -512,10 +512,24 @@ def main():
         # Independent takeoff positions accommodate variations in ground elevation.
         for ns in namespaces:
             print(f'[TAKEOFF] {ns}: relative climb {args.takeoff_margin:.2f} m', flush=True)
-            safe_takeoff(drones[ns], args.takeoff_margin, False)
-        for ns in namespaces:
-            target = (home[ns][0], home[ns][1], home[ns][2]+args.takeoff_margin)
-            observer.wait_near(ns, target, args.arrival_tolerance, 45.0, args.pose_stale_s, abort)
+
+            safe_takeoff(drones[ns], args.takeoff_margin, True)
+
+            target = (
+                home[ns][0],
+                home[ns][1],
+                home[ns][2] + args.takeoff_margin,
+            )
+
+            observer.wait_near(
+                ns,
+                target,
+                args.arrival_tolerance,
+                180.0,
+                args.pose_stale_s,
+                abort,
+            )
+
             print(f'[TAKEOFF REACHED] {ns}', flush=True)
         time.sleep(max(0.0, args.takeoff_settle_s))
         # Per-drone threads preserve parallel execution and catch all failures.
