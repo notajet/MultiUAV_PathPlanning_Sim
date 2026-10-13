@@ -1,0 +1,77 @@
+# *****************************************************************************
+# *** RESOLVED - physics/visual heightmap elevation mismatch (was a KNOWN LIMITATION) ***
+# *****************************************************************************
+# Earlier tonight, the fireweed_serf terrain's VISUAL mesh rendered at its real, absolute
+# elevation (113.577-123.883 m) while the PHYSICS/COLLISION heightfield ignored that same
+# offset and rested things at a local/relative Z~5.7-6.2 instead - confirmed empirically
+# (drones fell ~113 units and settled there, stable across repeated samples). That was
+# worked around temporarily by spawning drones into the wrong (physics-relative) band.
+#
+# FIXED: root cause was gz-sim's physics/collision-attachment code path not honouring the
+# heightmap-specific <pos> tag the way the Ogre2 renderer does. Moved the elevation offset
+# for <collision> onto the standard SDF <pose> element instead (universally honoured, not
+# heightmap-specific) - see models/fireweed_serf/model.sdf's own "COLLISION/VISUAL POSE
+# MISMATCH" comment for the full writeup and the isolated drop-test that proved it. Physics
+# and visual now agree: both sit at the real elevation. Spawn Z below is back to the real
+# band accordingly - no more physics-relative workaround numbers.
+# *****************************************************************************
+
+world_name: "serf_trees"
+# origin.latitude/longitude: APPROXIMATE, not an exact anchor for this specific raster crop.
+# fireweed_serf's own raster has no embedded georeferencing at all (confirmed via gdalinfo -
+# see models/fireweed_serf/model.sdf). This is the real-world center of models/serf_gazebo_v3's
+# source DEM instead (a different, separately-produced raster for the same physical QUT SERF
+# site, which DOES carry full WGS84/UTM zone 56S georeferencing) - computed from its own
+# gdalinfo corner coordinates. Good enough to anchor GPS sensor emulation approximately on the
+# real site; not verified pixel-accurate against fireweed_serf's specific footprint.
+# origin.altitude: 0, consistent with the absolute-elevation convention (model.sdf) - now that
+# the collision fix above makes physics actually match that convention too, GPS-reported
+# altitude (origin.altitude + local Z) lines up with the drone's real physics altitude, not
+# just the visual one.
+origin:
+    latitude: -27.3922444
+    longitude: 152.8748764
+    altitude: 0.0
+drones:
+  # XY: same -2/+2/0 pattern already used by every other QCR world config, well inside
+  # fireweed_serf's 132x132 m footprint (+/-66), close together for pipeline validation only -
+  # not meaningful positions, per tonight's placeholder-only goal.
+  #
+  # Z=121.0 for all three: back to the REAL terrain elevation band now that physics and
+  # visual agree (see RESOLVED banner above). Sampled the raw DTM directly (gdallocationinfo)
+  # at the actual spawn XY rather than guessing: world (0,0) -> pixel (2048,2048) -> elevation
+  # 119.4777 m (matches Juan's documented "ground at origin is 119.478 m" to 3 decimal
+  # places). Local neighbourhood around the spawn area (+/-100px, ~+/-3.2 m, covering the
+  # -2/+2 XY spread with margin) is a flat clearing, 118.929-120.022 m. Z=121.0 gives ~1.0 m
+  # clearance above that local max - a short, realistic drop distance now that collision
+  # actually catches it there, not the multi-hundred-unit-fall risk from earlier tonight.
+  - model_type: "quadrotor_base"
+    model_name: "drone0"
+    flight_time: 60
+    xyz:
+      - -2.0
+      - 0.0
+      - 121.0
+    payload:
+      - model_type: "gps"
+        model_name: "gps"
+  - model_type: "quadrotor_base"
+    model_name: "drone1"
+    flight_time: 60
+    xyz:
+      - 2.0
+      - 0.0
+      - 121.0
+    payload:
+      - model_type: "gps"
+        model_name: "gps"
+  - model_type: "quadrotor_base"
+    model_name: "drone2"
+    flight_time: 60
+    xyz:
+      - 0.0
+      - 0.0
+      - 121.0
+    payload:
+      - model_type: "gps"
+        model_name: "gps"

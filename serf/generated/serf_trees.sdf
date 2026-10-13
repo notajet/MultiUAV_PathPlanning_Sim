@@ -1,0 +1,176 @@
+<?xml version="1.0" ?>
+<sdf version="1.8">
+  <world name="serf_trees">
+    <!--
+      Additive tree/object layer for the SERF site: places discrete tree, shrub, tank, vehicle
+      and shed model instances on top of the serf_gazebo_v3 terrain (DEM visual, with all 17
+      modeled footprints below flattened to DTM so the discrete meshes aren't buried inside the
+      terrain's own bump geometry; DTM collision, unchanged from serf_gazebo_v2 - see
+      models/serf_gazebo_v3/README.md), matching real objects detected in our own DEM_v4/RGB_v3
+      data. Does not modify serf_gazebo or serf_gazebo_v2 - both stay as committed.
+
+      Pattern follows saef-uas/uas_gazebo_sim's worlds/serf/serf.sdf convention (discrete
+      <include> blocks with a hardcoded pose) - used only as a structural/conceptual reference,
+      no files copied from that repo.
+
+      Detection method: local-relief model on the validated DEM_v4/RGB_v3 crop - DEM minus a
+      2.5 m morphological opening of DEM (a local rolling-minimum ground surrogate; DTM_v4
+      itself couldn't be used for this, since its 13x13-cell/~0.35 m Focal Statistics window
+      is too small to see through real canopy or object height).
+
+      Two detection passes at the same 2.5 m opening window:
+        - Trees/shrubs: relief >=2.0 m, diameter >=1.0 m (originally >=1.5 m; lowered once to
+          add 5 more small candidates - see shrub_6..shrub_10 below). 2 border-adjacent
+          candidates were discarded as genuine opening-operator edge artifacts after visual
+          check (real vegetation, unreliable size only).
+        - Vehicles/tank cluster (near the road, site's SW corner): relief only ~1.0-2.0 m at
+          this window size (lower than trees, consistent with ~1.4 m vehicle height), so this
+          cluster needed direct visual identification against the RGB texture rather than a
+          single global threshold (a global 1.0 m relief threshold produces ~80 candidates
+          sitewide, almost all noise-level ground clutter - not usable as a detector on its
+          own). Visually confirmed against the diffuse texture: 2 round water tanks, 1 white
+          ute/van, 2 blue cars, 1 corrugated-roof shed. One additional small reddish object
+          (a cart/wheelbarrow) was visible but never cleared even the 1.0 m relief threshold -
+          skipped, not fabricating a placement without a detection signal.
+
+      IMPORTANT CORRECTION: the site's two round water tanks were originally (mis)detected by
+      the tree/shrub pass and nearly modeled as shrub_primitive instances (their footprints,
+      2.64 m and 1.75 m, looked like plausible small canopy by size alone). Visual cross-check
+      against the RGB caught this before anything was committed - they use tank_primitive
+      instead, below.
+
+      Per instance:
+        - x, y: region centroid (or, for the fragmented white vehicle, the midpoint of its two
+          relief fragments), converted from the DEM_v4/RGB_v3 pixel grid to a position relative
+          to the terrain's horizontal center (487626.868, 6970116.743 in EPSG:32756), since
+          serf_gazebo_v3's heightmap is centered at its link origin (same convention as
+          serf_gazebo_v2). Assumes standard ENU convention (+X east, +Y north, no axis flip) -
+          confirm in the GUI that the tank/vehicle/shed cluster lands near the road at the
+          site's south-west corner, matching the diffuse texture, not mirrored/rotated.
+        - z: DTM_v4 (bare-earth ground, not DEM) sampled at the centroid, converted into
+          serf_gazebo_v3's shared vertical anchor (z=0 <-> real elevation 114 m, its measured
+          floor, inherited unchanged from serf_gazebo_v2): z = DTM_real - 114.
+        - scale: uniform, sized to reproduce this region's measured real footprint diameter
+          from each model's own known native/canonical size (tree_oak_fuel: ~9.55 m canopy
+          diameter at scale 1.0; shrub_primitive: 2.0 m at scale 1.0; tank_primitive: 2.0 m at
+          scale 1.0; vehicle_primitive: ~3.14 m equivalent circular footprint at scale 1.0;
+          shed_primitive: ~3.91 m equivalent circular footprint at scale 1.0).
+          scale = target_diameter / native_diameter.
+        - yaw: 0 for all instances - none of these detections carry a real directional signal
+          (a local-relief blob has no orientation), so no yaw is data-derived; this is a known
+          inaccuracy for the vehicles/shed in particular, whose real orientation (matching the
+          road) is visible in the RGB but not used here.
+
+      Model provenance:
+        - tree_oak_fuel: OpenRobotics "Oak tree" via Gazebo Fuel, CC0 (see model.config).
+        - shrub_primitive, tank_primitive, vehicle_primitive, shed_primitive: all originally
+          authored, SDF-native primitives only (cylinder/box), no external mesh - zero
+          licensing ambiguity. vehicle_primitive and shed_primitive are explicitly GENERIC
+          PLACEHOLDER shapes (a car-proportioned box, a flat-roofed box) - not accurate
+          vehicle/shed geometry, just "something is here" markers. shed_1's measured footprint
+          is likely undersized: it sits ~1.1 m from the surveyed raster's edge, so part of its
+          real extent probably falls outside the captured data.
+    -->
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+    <plugin filename="ignition-gazebo-physics-system" name="ignition::gazebo::systems::Physics"/>
+    <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster"/>
+    <plugin filename="ignition-gazebo-user-commands-system" name="ignition::gazebo::systems::UserCommands"/>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+
+    <include>
+      <uri>model://serf_gazebo_v3</uri><name>serf_gazebo_v3</name><static>true</static>
+    </include>
+
+    <!-- Trees - tree_oak_fuel (OpenRobotics Oak tree, CC0, via Gazebo Fuel) -->
+    <include>
+      <uri>model://tree_oak_fuel</uri><name>tree_oak_1</name>
+      <pose>17.315 -0.743 4.000 0 0 0</pose><scale>1.0199 1.0199 1.0199</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://tree_oak_fuel</uri><name>tree_oak_2</name>
+      <pose>-42.756 42.390 5.000 0 0 0</pose><scale>0.7382 0.7382 0.7382</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://tree_oak_fuel</uri><name>tree_oak_3</name>
+      <pose>-7.276 36.965 3.000 0 0 0</pose><scale>0.5927 0.5927 0.5927</scale><static>true</static>
+    </include>
+
+    <!-- Shrubs - shrub_primitive (originally authored) -->
+    <include>
+      <uri>model://shrub_primitive</uri><name>shrub_1</name>
+      <pose>-1.274 -31.539 7.000 0 0 0</pose><scale>0.9300 0.9300 0.9300</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://shrub_primitive</uri><name>shrub_2</name>
+      <pose>18.177 -6.542 4.000 0 0 0</pose><scale>0.8300 0.8300 0.8300</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://shrub_primitive</uri><name>shrub_3</name>
+      <pose>-3.513 -27.447 7.000 0 0 0</pose><scale>0.7550 0.7550 0.7550</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://shrub_primitive</uri><name>shrub_4</name>
+      <pose>21.020 -6.538 3.000 0 0 0</pose><scale>0.7350 0.7350 0.7350</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://shrub_primitive</uri><name>shrub_5</name>
+      <pose>-46.299 38.149 5.000 0 0 0</pose><scale>0.6000 0.6000 0.6000</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://shrub_primitive</uri><name>shrub_6</name>
+      <pose>20.587 2.949 3.000 0 0 0</pose><scale>0.5800 0.5800 0.5800</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://shrub_primitive</uri><name>shrub_7</name>
+      <pose>-10.507 38.536 3.000 0 0 0</pose><scale>0.5800 0.5800 0.5800</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://shrub_primitive</uri><name>shrub_8</name>
+      <pose>-3.647 -25.882 7.000 0 0 0</pose><scale>0.5400 0.5400 0.5400</scale><static>true</static>
+    </include>
+
+    <!-- Water tanks - tank_primitive (originally authored; corrected from an earlier
+         misclassification as shrub_primitive) -->
+    <include>
+      <uri>model://tank_primitive</uri><name>tank_1</name>
+      <pose>-48.332 -25.410 9.000 0 0 0</pose><scale>1.3200 1.3200 1.3200</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://tank_primitive</uri><name>tank_2</name>
+      <pose>-45.924 -29.910 10.000 0 0 0</pose><scale>0.8750 0.8750 0.8750</scale><static>true</static>
+    </include>
+
+    <!-- Vehicles - vehicle_primitive (originally authored, GENERIC PLACEHOLDER box) -->
+    <include>
+      <uri>model://vehicle_primitive</uri><name>vehicle_white</name>
+      <pose>-39.658 -28.623 10.000 0 0 0</pose><scale>0.7645 0.7645 0.7645</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://vehicle_primitive</uri><name>vehicle_car1</name>
+      <pose>-45.302 -34.350 10.000 0 0 0</pose><scale>0.8824 0.8824 0.8824</scale><static>true</static>
+    </include>
+    <include>
+      <uri>model://vehicle_primitive</uri><name>vehicle_car2</name>
+      <pose>-43.828 -37.858 10.000 0 0 0</pose><scale>0.9270 0.9270 0.9270</scale><static>true</static>
+    </include>
+
+    <!-- Shed - shed_primitive (originally authored, GENERIC PLACEHOLDER box; footprint likely
+         undersized, see model.config) -->
+    <include>
+      <uri>model://shed_primitive</uri><name>shed_1</name>
+      <pose>-38.577 -43.523 10.000 0 0 0</pose><scale>0.6780 0.6780 0.6780</scale><static>true</static>
+    </include>
+  <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu"/>
+    <plugin filename="ignition-gazebo-navsat-system" name="ignition::gazebo::systems::NavSat"/>
+    </world>
+</sdf>

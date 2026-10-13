@@ -1,0 +1,36 @@
+world_name: serf_trees
+origin:
+  latitude: -27.39220745839352
+  longitude: 152.87485290049366
+  altitude: 114.0
+drones:
+- model_type: quadrotor_base
+  model_name: drone0
+  flight_time: 60
+  xyz:
+  - -15.701424547994975
+  - 12.779682715423405
+  - 6.3
+  payload:
+  - model_type: gps
+    model_name: gps
+- model_type: quadrotor_base
+  model_name: drone1
+  flight_time: 60
+  xyz:
+  - -47.157594144460745
+  - 8.866762814112008
+  - 8.3
+  payload:
+  - model_type: gps
+    model_name: gps
+- model_type: quadrotor_base
+  model_name: drone2
+  flight_time: 60
+  xyz:
+  - -26.271360523591284
+  - -27.620549263432622
+  - 9.319607843137256
+  payload:
+  - model_type: gps
+    model_name: gps

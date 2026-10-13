@@ -1,59 +1,17 @@
-<?xml version="1.0" ?>
+<?xml version='1.0' encoding='utf-8'?>
 <sdf version="1.9">
   <model name="serf_gazebo_v3">
     <static>true</static>
     <pose>0 0 0 0 0 0</pose>
-
     <link name="link">
       <pose>0 0 0 0 0 0</pose>
-      <!--
-        Variant of serf_gazebo_v2, built specifically to host the discrete tree/shrub models
-        in worlds/serf_trees.sdf without them being buried inside the terrain's own geometry.
-        See README.md in this directory for the short summary; full detail below.
-
-        Problem this fixes: serf_gazebo_v2's visual heightmap is DEM-derived, so it already
-        encodes real canopy/object bumps at every location where worlds/serf_trees.sdf places
-        a discrete model - trees, shrubs, tanks, vehicles, and a shed (17 footprints total: 8
-        from the original tree/shrub pass, 5 more shrubs from a lowered detection threshold,
-        and 4 from the separately-detected vehicle/tank/shed cluster). Checking terrain surface
-        height vs. each model's own top height at its (x,y) confirmed the terrain surface sat
-        above the model top in every case checked (by 2-14 m for the original 8) - the discrete
-        models would render fully enclosed inside the terrain mound, invisible.
-
-        Fix: this model's visual heightmap is DEM_v4 with all 17 footprints blended down to
-        DTM_v4 (bare-earth) values, so the terrain is clean ground exactly where each discrete
-        model stands in for the real bump instead. Elsewhere - everything on site NOT modeled
-        as a discrete instance - the heightmap is byte-for-byte identical to serf_gazebo_v2's.
-
-        Flattening method, per footprint (centroid + diameter from the same DEM/DTM local-
-        relief detection used to place the discrete models):
-          - Full flatten (DEM -> DTM) within radius = diameter/2 (the measured canopy radius).
-          - Cosine-feathered blend back to the original DEM between radius and 1.4x radius,
-            so there's no visible seam/cliff at the patch boundary.
-          - Sanity-checked first: DTM is genuinely flat (no residual bump) within each
-            footprint's feather radius - max internal range 0-1 m at all 8 locations (one,
-            id "tree_oak_2", showed a spurious 5 m range only because its check radius (4.93 m)
-            clips the raster's north pad boundary just 2.28 m away; excluding the literal
-            pad(114 m) pixels, its real range is 118-119 m, consistent with the rest - harmless
-            for the flattening blend itself too, since DEM and DTM are already identical (114 m)
-            in that same pad strip).
-
-        Collision heightmap is UNCHANGED from serf_gazebo_v2 (same DTM_v4 file, byte-identical)
-        - it was always bare-earth, so it never had this double-geometry problem.
-        Diffuse/normal textures are also unchanged from serf_gazebo_v2/serf_gazebo.
-
-        All other conventions (8-bit heightmap, 4097x4097 resolution, shared Z0=114 m vertical
-        anchor with pos.z=0.0 on both layers, texture size scalar 102.667) are identical to
-        serf_gazebo_v2 - see that model's model.sdf for the full original reasoning. This model
-        does not modify serf_gazebo or serf_gazebo_v2; both remain as committed.
-      -->
       <collision name="collision">
         <geometry>
           <heightmap>
-            <!-- DTM_v4, bare-earth - unchanged from serf_gazebo_v2 -->
-            <uri>maps/serf_gazebo_dtm_v4_10m_4097_3cm.png</uri>
+            <uri>maps/serf_ground_recording_1025.png</uri>
             <size>102.667 89.309 10.0</size>
-            <pos>0.0 0.0 0.0</pos>
+            <pos>0 0 0</pos>
+            <sampling>1</sampling>
           </heightmap>
         </geometry>
       </collision>
@@ -66,15 +24,13 @@
               <normal>materials/textures/serf_gazebo_normal_v4_4014.png</normal>
               <size>102.667</size>
             </texture>
-            <!-- DEM_v4 with the 8 discrete-tree footprints flattened to DTM_v4; identical to
-                 serf_gazebo_v2 everywhere else -->
-            <uri>maps/serf_gazebo_v3_dem_flattened_4097_3cm.png</uri>
-            <size>102.667 89.309 25.0</size>
-            <pos>0.0 0.0 0.0</pos>
+            <uri>maps/serf_ground_recording_1025.png</uri>
+            <size>102.667 89.309 10.0</size>
+            <pos>0 0 0</pos>
+            <sampling>1</sampling>
           </heightmap>
         </geometry>
       </visual>
-
       <self_collide>0</self_collide>
       <kinematic>0</kinematic>
       <gravity>1</gravity>

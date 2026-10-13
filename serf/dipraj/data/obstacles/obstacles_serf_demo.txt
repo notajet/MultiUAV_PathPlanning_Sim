@@ -1,0 +1,21 @@
+# SERF demo obstacles - SCREENSHOT-DERIVED PLACEHOLDER DATA, NOT GPS-SURVEYED
+# Digitized from an annotated top-down Gazebo screenshot of fireweed_serf
+# (132x132m footprint, origin at image center). XY carries normal eyeballing
+# uncertainty (~1-3m, some nudged up to this much to satisfy the proven
+# min-spacing check); ground elevation is real, sampled directly from the DTM
+# raster via gdallocationinfo at each obstacle's XY. All ground-anchored.
+#
+# name, X, Y, ground_elev, bucket, height_full, footprint_half_extent, Z_top
+tree_cluster_1       -17.90    44.30   116.666 medium   15.0  4.5   131.67
+tree_2                -5.00    59.95   114.435 medium   15.0  4.5   129.44
+tree_3                -0.94    46.97   115.499 small     8.0  3.0   123.50
+tree_4                -6.93    36.25   116.947 small     8.0  3.0   124.95
+tree_5                 1.98    38.28   116.176 small     8.0  3.0   124.18
+tree_6               -31.27    42.20   117.400 small     8.0  3.0   125.40
+tree_7_isolated       19.80     5.94   117.060 large    22.0  6.0   139.06
+tree_8_sw            -27.72    -5.94   121.598 medium   15.0  4.5   136.60
+tree_9_south          -0.66   -53.46   122.379 small     8.0  3.0   130.38
+tree_10               16.50    46.20   114.650 small     8.0  3.0   122.65
+tree_11_top           15.67    58.64   113.939 small     8.0  3.0   121.94
+tree_12_far_e         32.34    30.36   114.783 small     8.0  3.0   122.78
+tree_13_topright      24.59    56.86   114.242 small     8.0  3.0   122.24

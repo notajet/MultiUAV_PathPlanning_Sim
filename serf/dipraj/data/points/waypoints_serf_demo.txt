@@ -1,0 +1,112 @@
+# SERF demo waypoints - SCREENSHOT-DERIVED PLACEHOLDER DATA, NOT GPS-SURVEYED
+# Digitized from an annotated top-down Gazebo screenshot of fireweed_serf
+# (132x132m footprint, origin at image center). XY carries normal eyeballing
+# uncertainty (~1-3m); Z (ground elevation component) is real, sampled directly
+# from the DTM raster via gdallocationinfo. Fine for tomorrow's demo; do not
+# present as precise real-world coordinates.
+#
+# v2->v3 correction: 2 straddle points (tree_2_b, tree_11_top_b) originally used
+# a fixed N-S/diagonal offset direction that put them past the real field edge
+# (tree_2_b at Y=67.15, beyond the 66m half-footprint) and past the --clamp_xy
+# fence (60m) for both. Confirmed empirically that clamping those points (as the
+# live execute script does) reintroduced 2 real obstacle-avoidance violations
+# that the original unclamped verification never covered. v3 picks whichever of
+# 4 offset directions keeps both straddle points within +/-60 per obstacle -
+# verified clean both unclamped AND with --clamp_xy applied.
+#
+# UAV start points (fed to DECK_GA.py via --start_points, NOT part of the
+# 50-point mission list below - distinct per UAV, each >=2m from the
+# screenshot's shared "H" marker so the 3 drones no longer share one literal
+# spawn point):
+#   UAV0: -15.20, -8.58, 123.22   (4.00m from UAV1, 3.20m from UAV2)
+#   UAV1: -11.20, -8.58, 123.00   (4.00m from UAV0, 3.20m from UAV2)
+#   UAV2: -13.20, -6.08, 122.96   (3.20m from UAV0, 3.20m from UAV1)
+# These are the ORIGINAL (first-attempt) offsets. 3 earlier nudge attempts to
+# dodge a closing-leg violation against tree_8_sw all failed (the violation
+# just relocated to a different UAV each time) because the real bug was
+# architectural: DECKGA_QuickNav.py used to re-append the closing waypoint
+# AFTER QuickNav's verification pass ran, so the final return-to-start leg was
+# never checked against any obstacle, for any seed, ever. Fixed properly in
+# QuickNav.py's apply_quicknav() (closing-point restoration now happens BEFORE
+# the final cross-obstacle verification pass, reusing the same proven
+# per-obstacle corner-identity exemption logic already used for every other
+# segment - no new mechanism). With that fix, these original offsets verify
+# clean with ZERO violations (unclamped and --clamp_xy'd, closing leg
+# included) and no nudging needed at all.
+#
+# Ground-clearance pass (pre-flight safety, applied to COVERAGE points only -
+# straddle points are deliberately placed near each obstacle's canopy-base to
+# force detours and were left untouched): sampled real ground elevation under
+# all 50 waypoints via gdallocationinfo and found 1 coverage point (coverage_16)
+# was literally BELOW ground (clearance -1.05m) and 2 more barely above it
+# (coverage_0 +1.64m, coverage_9 +1.88m) - an artifact of the original fixed
+# 8-value altitude cycle never checking local terrain, which varies ~10m across
+# the field. Raised exactly the 5 coverage points below a 6.0m ground-clearance
+# floor to ground+6.0m; the other 19 coverage points and all 26 straddle points
+# are unchanged:
+#   coverage_0:  122.00 -> 126.36 (was 1.64m clearance)
+#   coverage_8:  122.00 -> 122.14 (was 5.86m clearance)
+#   coverage_9:  124.50 -> 128.62 (was 1.88m clearance)
+#   coverage_14: 126.00 -> 126.67 (was 5.33m clearance)
+#   coverage_16: 122.00 -> 129.05 (was -1.05m - below ground)
+# Re-verified after this change: 0 waypoint-inside-obstacle violations, 0
+# segment-vs-obstacle intersections (unclamped and --clamp_xy'd, closing leg
+# included). Every UAV still detects and detours >=1 real obstacle (UAV0: 3,
+# UAV1: 2, UAV2: 7 obstacles) - note UAV2's exact detected set shifted from
+# [0,1,2,3,4,6,10,11,12] to [0,1,3,4,6,11,12] (lost obstacles 2 and 10) as a
+# side effect of DECK-GA's GA re-optimizing the whole tour against the new
+# input lengths, not a targeted change - the 5 edited points are all >=10m
+# from every obstacle by construction and were never near obstacles 2/10
+# themselves.
+#
+# name, uav, type, target_obstacle_if_straddle, X, Y, Z
+straddle_tree_cluster_1_a    UAV1     straddle  tree_cluster_1         -25.10    44.30  124.17
+straddle_tree_cluster_1_b    UAV2     straddle  tree_cluster_1         -10.70    44.30  124.17
+straddle_tree_2_a            UAV2     straddle  tree_2                 -12.20    59.95  121.94
+straddle_tree_2_b            UAV2     straddle  tree_2                   2.20    59.95  121.94
+straddle_tree_3_a            UAV2     straddle  tree_3                  -5.74    46.97  119.50
+straddle_tree_3_b            UAV2     straddle  tree_3                   3.86    46.97  119.50
+straddle_tree_4_a            UAV2     straddle  tree_4                 -11.73    36.25  120.95
+straddle_tree_4_b            UAV2     straddle  tree_4                  -2.13    36.25  120.95
+straddle_tree_5_a            UAV2     straddle  tree_5                  -2.82    38.28  120.18
+straddle_tree_5_b            UAV2     straddle  tree_5                   6.78    38.28  120.18
+straddle_tree_6_a            UAV1     straddle  tree_6                 -36.07    42.20  121.40
+straddle_tree_6_b            UAV1     straddle  tree_6                 -26.47    42.20  121.40
+straddle_tree_7_isolated_a   UAV2     straddle  tree_7_isolated         10.20     5.94  128.06
+straddle_tree_7_isolated_b   UAV2     straddle  tree_7_isolated         29.40     5.94  128.06
+straddle_tree_8_sw_a         UAV1     straddle  tree_8_sw              -34.92    -5.94  129.10
+straddle_tree_8_sw_b         UAV0     straddle  tree_8_sw              -20.52    -5.94  129.10
+straddle_tree_9_south_a      UAV0     straddle  tree_9_south            -5.46   -53.46  126.38
+straddle_tree_9_south_b      UAV0     straddle  tree_9_south             4.14   -53.46  126.38
+straddle_tree_10_a           UAV2     straddle  tree_10                 11.70    46.20  118.65
+straddle_tree_10_b           UAV2     straddle  tree_10                 21.30    46.20  118.65
+straddle_tree_11_top_a       UAV2     straddle  tree_11_top             10.87    58.64  117.94
+straddle_tree_11_top_b       UAV2     straddle  tree_11_top             20.47    58.64  117.94
+straddle_tree_12_far_e_a     UAV2     straddle  tree_12_far_e           27.54    30.36  118.78
+straddle_tree_12_far_e_b     UAV2     straddle  tree_12_far_e           37.14    30.36  118.78
+straddle_tree_13_topright_a  UAV2     straddle  tree_13_topright        19.79    56.86  118.24
+straddle_tree_13_topright_b  UAV2     straddle  tree_13_topright        29.39    56.86  118.24
+coverage_0                   UAV1     coverage  -                      -30.38    12.05  126.36
+coverage_1                   UAV2     coverage  -                       34.64    13.25  124.50
+coverage_2                   UAV2     coverage  -                       51.25    32.49  128.00
+coverage_3                   UAV0     coverage  -                       10.50    -8.34  132.00
+coverage_4                   UAV0     coverage  -                        8.82   -31.64  142.00
+coverage_5                   UAV0     coverage  -                       35.30    -9.68  145.00
+coverage_6                   UAV1     coverage  -                      -57.98    32.60  126.00
+coverage_7                   UAV0     coverage  -                      -31.85   -52.42  138.00
+coverage_8                   UAV0     coverage  -                       55.52   -30.88  122.14
+coverage_9                   UAV0     coverage  -                      -52.81   -55.49  128.62
+coverage_10                  UAV2     coverage  -                       55.47     9.43  128.00
+coverage_11                  UAV0     coverage  -                       30.60   -36.94  132.00
+coverage_12                  UAV0     coverage  -                      -11.27   -36.65  142.00
+coverage_13                  UAV1     coverage  -                      -29.23    58.14  145.00
+coverage_14                  UAV1     coverage  -                      -58.25    -7.20  126.67
+coverage_15                  UAV0     coverage  -                       56.08   -10.57  138.00
+coverage_16                  UAV0     coverage  -                      -33.45   -35.18  129.05
+coverage_17                  UAV2     coverage  -                       52.72    54.27  124.50
+coverage_18                  UAV1     coverage  -                       -9.04    14.74  128.00
+coverage_19                  UAV0     coverage  -                      -13.77    -9.54  132.00
+coverage_20                  UAV1     coverage  -                      -52.91    13.29  142.00
+coverage_21                  UAV1     coverage  -                      -56.03    58.41  145.00
+coverage_22                  UAV0     coverage  -                       56.35   -55.23  126.00
+coverage_23                  UAV2     coverage  -                       13.66    35.44  138.00
