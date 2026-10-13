@@ -17,12 +17,12 @@ origin:
     longitude: 152.8748764
     altitude: 0.0
 drones:
-  # Spawn approximately 2 m above the observed ~5 m terrain around (0,0).
+  # Move drone0 away from the other two to try a flatter patch; keep original spawn height.
   - model_type: "quadrotor_base"
     model_name: "drone0"
     flight_time: 1200
     xyz:
-      - -2.0
+      - -6.0
       - 0.0
       - 7.0
     payload:
