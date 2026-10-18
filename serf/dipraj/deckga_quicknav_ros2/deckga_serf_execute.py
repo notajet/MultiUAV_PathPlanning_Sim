@@ -20,6 +20,7 @@ import time
 import threading
 import sys
 import math
+import shutil
 from datetime import datetime
 from typing import List, Optional, Tuple, Dict, Any
 
@@ -89,6 +90,36 @@ def safe_go_to(drone, x, y, z, speed, frame_id, wait):
     result = checked_call(drone, 'go_to', x=float(x), y=float(y), z=float(z),
                           speed=float(speed), frame_id=str(frame_id), wait=bool(wait))
     return result is not False
+
+
+def report_goto_rejection(ns, drone, observer, stale_s, stage, exc):
+    """Best-effort read-only diagnostics; never sends additional flight commands."""
+    print(f'[GOTO DIAGNOSTIC] {ns}: {stage}: {type(exc).__name__}: {exc}',
+          file=sys.stderr, flush=True)
+    try:
+        print(f'[GOTO DIAGNOSTIC] {ns}: measured pose={observer.get(ns, stale_s)}',
+              flush=True)
+    except Exception as pose_error:
+        print(f'[GOTO DIAGNOSTIC] {ns}: pose unavailable: {pose_error}', flush=True)
+    if shutil.which('ros2'):
+        for label, cmd in (
+            ('action type', ['ros2', 'action', 'type', f'/{ns}/GoToBehavior']),
+            ('action info', ['ros2', 'action', 'info', f'/{ns}/GoToBehavior']),
+            ('behaviour state topics', ['ros2', 'topic', 'list']),
+        ):
+            try:
+                proc = subprocess.run(cmd, text=True, capture_output=True, timeout=5)
+                output = (proc.stdout or proc.stderr).strip()
+                if label == 'behaviour state topics':
+                    output = '\n'.join(x for x in output.splitlines()
+                                       if ns in x and any(k in x.lower() for k in
+                                                      ('behav', 'control', 'platform', 'motion')))
+                print(f'[GOTO DIAGNOSTIC] {ns}: {label} (rc={proc.returncode}): '
+                      f'{output[:2500]}', flush=True)
+            except Exception as diag_error:
+                print(f'[GOTO DIAGNOSTIC] {ns}: {label} failed: {diag_error}', flush=True)
+    print('[GOTO DIAGNOSTIC] Goal rejection originates server-side; run the GoTo '
+          'behaviour node with debug output to determine its acceptance condition.', flush=True)
 
 
 # PKL loading + transforms
@@ -272,6 +303,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--init_wait_s", type=float, default=5.0)
     ap.add_argument("--pre_arm_wait_s", type=float, default=0.0)
     ap.add_argument("--takeoff_settle_s", type=float, default=6.0)
+    ap.add_argument("--takeoff_handover", choices=["natural", "stop"], default="natural",
+                    help="natural: allow takeoff behaviour to finish after altitude reached; "
+                         "stop: legacy explicit takeoff.stop() for A/B debugging")
+    ap.add_argument("--diagnose_goto", action="store_true",
+                    help="Capture read-only ROS 2 action and pose diagnostics on GoTo rejection")
     # Takeoff anchored to the physics-confirmed resting elevation (module
     # docstring point 3), not "min_waypoint_z + margin" like Antarctica.
     ap.add_argument("--takeoff_base_z", type=float, default=PHYSICS_RESTING_ELEVATION,
@@ -461,10 +497,15 @@ def main():
                                    args.arrival_timeout, args.pose_stale_s, abort)
                 print(f'[TAKEOFF REACHED] {ns}: {target}', flush=True)
                 stage = 'TAKEOFF_HANDOVER'
-                print(f'[TAKEOFF STOP] {ns}: releasing TakeoffBehavior', flush=True)
-                checked_result('takeoff.stop', drone.takeoff.stop())
-                print(f'[TAKEOFF RELEASED] {ns}', flush=True)
+                if args.takeoff_handover == 'stop':
+                    print(f'[TAKEOFF STOP] {ns}: legacy explicit stop requested', flush=True)
+                    checked_result('takeoff.stop', drone.takeoff.stop())
+                else:
+                    print(f'[TAKEOFF NATURAL] {ns}: no stop() call; allowing the takeoff '
+                          'behaviour to finish on its own', flush=True)
                 time.sleep(max(0.0, args.takeoff_settle_s))
+                print(f'[TAKEOFF HANDOVER] {ns}: mode={args.takeoff_handover}; '
+                      f'position={observer.get(ns, args.pose_stale_s)}', flush=True)
 
                 stage = 'WAYPOINT'
                 previous = observer.get(ns, args.pose_stale_s)
@@ -472,7 +513,14 @@ def main():
                     x, y, z = (float(v) for v in xyz)
                     print(f'[{ns}] WP {k+1}/{len(path)} -> ({x:.2f},{y:.2f},{z:.2f})', flush=True)
                     # Nonblocking goal submission, measured-pose confirmation.
-                    safe_go_to(drone, x, y, z, args.speed, args.frame_id, False)
+                    try:
+                        safe_go_to(drone, x, y, z, args.speed, args.frame_id, False)
+                    except Exception as goto_error:
+                        if args.diagnose_goto:
+                            report_goto_rejection(ns, drone, observer, args.pose_stale_s,
+                                                  f'WP {k+1}/{len(path)} target={(x,y,z)}',
+                                                  goto_error)
+                        raise
                     actual = observer.wait_near(ns, (x, y, z), args.arrival_tolerance,
                                                 args.arrival_timeout, args.pose_stale_s, abort)
                     records.append([k+1, x, y, z, time.monotonic()-started,
@@ -548,5 +596,6 @@ if __name__ == '__main__':
     except Exception as exc:
         print(f'[SETUP FAILED] {type(exc).__name__}: {exc}',file=sys.stderr)
         sys.exit(1)
+
 
 
