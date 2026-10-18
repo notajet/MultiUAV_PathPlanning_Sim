@@ -92,6 +92,29 @@ def safe_go_to(drone, x, y, z, speed, frame_id, wait):
     return result is not False
 
 
+def request_hover_handover(drone, ns):
+    """Best-effort stable position-reference handover using installed AS2 API.
+
+    Do not invent a service/API when the installed Python interface lacks it.
+    """
+    candidates = (
+        (getattr(drone, 'motion_ref_handler', None), 'hover'),
+        (drone, 'hover'),
+    )
+    for owner, name in candidates:
+        method = getattr(owner, name, None) if owner is not None else None
+        if not callable(method):
+            continue
+        print(f'[HOVER HANDOVER] {ns}: invoking {type(owner).__name__}.{name}()', flush=True)
+        result = method()
+        if result is False:
+            raise RuntimeError(f'{ns}: hover handover returned False')
+        return True
+    print(f'[HOVER HANDOVER] {ns}: no supported hover method on installed AS2 API; '
+          'navigation will be attempted without an explicit hover reference', flush=True)
+    return False
+
+
 def report_goto_rejection(ns, drone, observer, stale_s, stage, exc):
     """Best-effort read-only diagnostics; never sends additional flight commands."""
     print(f'[GOTO DIAGNOSTIC] {ns}: {stage}: {type(exc).__name__}: {exc}',
@@ -103,7 +126,6 @@ def report_goto_rejection(ns, drone, observer, stale_s, stage, exc):
         print(f'[GOTO DIAGNOSTIC] {ns}: pose unavailable: {pose_error}', flush=True)
     if shutil.which('ros2'):
         for label, cmd in (
-            ('action type', ['ros2', 'action', 'type', f'/{ns}/GoToBehavior']),
             ('action info', ['ros2', 'action', 'info', f'/{ns}/GoToBehavior']),
             ('behaviour state topics', ['ros2', 'topic', 'list']),
         ):
@@ -306,6 +328,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--takeoff_handover", choices=["natural", "stop"], default="natural",
                     help="natural: allow takeoff behaviour to finish after altitude reached; "
                          "stop: legacy explicit takeoff.stop() for A/B debugging")
+    ap.add_argument("--skip_reached_waypoints", action=argparse.BooleanOptionalAction,
+                    default=True, help="Skip route points already within arrival tolerance")
+    ap.add_argument("--hover_handover", action=argparse.BooleanOptionalAction,
+                    default=True, help="Attempt explicit AS2 hover reference after takeoff")
     ap.add_argument("--diagnose_goto", action="store_true",
                     help="Capture read-only ROS 2 action and pose diagnostics on GoTo rejection")
     # Takeoff anchored to the physics-confirmed resting elevation (module
@@ -503,6 +529,10 @@ def main():
                 else:
                     print(f'[TAKEOFF NATURAL] {ns}: no stop() call; allowing the takeoff '
                           'behaviour to finish on its own', flush=True)
+                # If TakeoffBehavior does not yield naturally, request a position
+                # hold through the installed AS2 API where available.
+                if args.hover_handover:
+                    request_hover_handover(drone, ns)
                 time.sleep(max(0.0, args.takeoff_settle_s))
                 print(f'[TAKEOFF HANDOVER] {ns}: mode={args.takeoff_handover}; '
                       f'position={observer.get(ns, args.pose_stale_s)}', flush=True)
@@ -511,6 +541,16 @@ def main():
                 previous = observer.get(ns, args.pose_stale_s)
                 for k, xyz in enumerate(path):
                     x, y, z = (float(v) for v in xyz)
+                    # Initial route points often repeat the takeoff/home location.
+                    # Do not compete with the takeoff behaviour by re-commanding it.
+                    current = observer.get(ns, args.pose_stale_s)
+                    if args.skip_reached_waypoints and math.dist(current, (x, y, z)) <= args.arrival_tolerance:
+                        print(f'[{ns}] WP {k+1}/{len(path)} ALREADY REACHED '
+                              f'(distance={math.dist(current, (x, y, z)):.2f}m) — skipping GoTo', flush=True)
+                        records.append([k+1, x, y, z, time.monotonic()-started,
+                                        math.dist(previous, current), *current, True])
+                        previous = current
+                        continue
                     print(f'[{ns}] WP {k+1}/{len(path)} -> ({x:.2f},{y:.2f},{z:.2f})', flush=True)
                     # Nonblocking goal submission, measured-pose confirmation.
                     try:
