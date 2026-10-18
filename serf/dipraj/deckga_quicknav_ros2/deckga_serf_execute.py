@@ -332,6 +332,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     default=True, help="Skip route points already within arrival tolerance")
     ap.add_argument("--hover_handover", action=argparse.BooleanOptionalAction,
                     default=True, help="Attempt explicit AS2 hover reference after takeoff")
+    ap.add_argument("--relative_test_route", action="store_true",
+                    help="Translate a short test route so its first waypoint is this UAV's takeoff point; simulation diagnostics only")
+    ap.add_argument("--goto_release_retry", action=argparse.BooleanOptionalAction, default=True,
+                    help="On first rejected GoTo only, release TakeoffBehavior and retry once")
     ap.add_argument("--diagnose_goto", action="store_true",
                     help="Capture read-only ROS 2 action and pose diagnostics on GoTo rejection")
     # Takeoff anchored to the physics-confirmed resting elevation (module
@@ -504,6 +508,15 @@ def main():
                 print(f'[POSE] {ns} home: {starting_pose}', flush=True)
                 if not 0.0 <= starting_pose[2] <= 20.0:
                     raise RuntimeError(f'{ns}: invalid SERF spawn altitude {starting_pose[2]:.2f} m')
+                if args.relative_test_route:
+                    if len(path) > 12:
+                        raise ValueError('--relative_test_route is for short test routes (up to 12 points) only')
+                    origin = path[0].copy()
+                    shift = np.array((starting_pose[0], starting_pose[1],
+                                      starting_pose[2] + args.takeoff_margin)) - origin
+                    path = path + shift
+                    print(f'[TEST ROUTE] {ns}: translated test route by {shift.round(3)}; '
+                          f'first waypoint={path[0].round(3)}', flush=True)
                 drone = make_drone_interface(ns, True, args.verbose)
                 time.sleep(max(0.0, args.init_wait_s))
 
@@ -556,11 +569,31 @@ def main():
                     try:
                         safe_go_to(drone, x, y, z, args.speed, args.frame_id, False)
                     except Exception as goto_error:
-                        if args.diagnose_goto:
-                            report_goto_rejection(ns, drone, observer, args.pose_stale_s,
-                                                  f'WP {k+1}/{len(path)} target={(x,y,z)}',
-                                                  goto_error)
-                        raise
+                        # An accepted takeoff request is NOT evidence that the
+                        # TakeoffBehavior action has finished. For the first
+                        # rejected waypoint only, attempt an explicit release.
+                        if args.goto_release_retry and k <= 1:
+                            print(f'[GOTO HANDOVER RETRY] {ns}: initial goal rejected; '
+                                  'releasing TakeoffBehavior and retrying once', flush=True)
+                            try:
+                                stop_result = drone.takeoff.stop()
+                                print(f'[GOTO HANDOVER RETRY] takeoff.stop()={stop_result!r}', flush=True)
+                            except Exception as release_error:
+                                print(f'[GOTO HANDOVER RETRY] stop could not confirm release: '
+                                      f'{type(release_error).__name__}: {release_error}', flush=True)
+                            time.sleep(2.0)
+                            try:
+                                safe_go_to(drone, x, y, z, args.speed, args.frame_id, False)
+                                print(f'[GOTO HANDOVER RETRY] {ns}: GoTo accepted on retry', flush=True)
+                                goto_error = None
+                            except Exception as retry_error:
+                                goto_error = retry_error
+                        if goto_error is not None:
+                            if args.diagnose_goto:
+                                report_goto_rejection(ns, drone, observer, args.pose_stale_s,
+                                                      f'WP {k+1}/{len(path)} target={(x,y,z)}',
+                                                      goto_error)
+                            raise goto_error
                     actual = observer.wait_near(ns, (x, y, z), args.arrival_tolerance,
                                                 args.arrival_timeout, args.pose_stale_s, abort)
                     records.append([k+1, x, y, z, time.monotonic()-started,
@@ -636,6 +669,7 @@ if __name__ == '__main__':
     except Exception as exc:
         print(f'[SETUP FAILED] {type(exc).__name__}: {exc}',file=sys.stderr)
         sys.exit(1)
+
 
 
 
